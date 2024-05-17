@@ -36,11 +36,11 @@ fastlane/test_output
 .fastlane/
 
 # Machine Learning models and large files
-**/yolo/*.mlmodel
-**/yolo/*.weights
-**/yolo/*.cfg
-**/yolo/*.names
-/yolo/
+yolo/*.mlmodel
+yolo/*.weights
+yolo/*.cfg
+yolo/*.names
+yolo/
 YOLOv3.mlmodel
 
 # Python bytecode
