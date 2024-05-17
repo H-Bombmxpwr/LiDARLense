@@ -1,0 +1,61 @@
+# macOS system files
+.DS_Store
+
+# Swift Package Manager
+.build/
+.swiftpm/xcode/package.resolved
+
+# Xcode
+xcuserdata
+*.xccheckout
+*.xcscmblueprint
+
+# User-specific files
+*.xcuserstate
+*.xcuserdatad
+
+# Derived data
+DerivedData/
+
+# Build artifacts
+build/
+*.ipa
+*.app
+
+# CocoaPods
+Pods/
+
+# Carthage
+Carthage/Build/
+
+# Fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+.fastlane/
+
+# Machine Learning models and large files
+**/yolo/*.mlmodel
+**/yolo/*.weights
+**/yolo/*.cfg
+**/yolo/*.names
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# Ignore test files
+test.py
+test.jpg
