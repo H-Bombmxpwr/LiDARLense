@@ -40,6 +40,8 @@ fastlane/test_output
 **/yolo/*.weights
 **/yolo/*.cfg
 **/yolo/*.names
+/yolo/
+YOLOv3.mlmodel
 
 # Python bytecode
 __pycache__/
