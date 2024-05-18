@@ -1,21 +1,36 @@
 import SwiftUI
 
 struct MenuView: View {
+    @State private var isLoading = false
+    
     var body: some View {
         NavigationView {
             VStack {
                 Spacer()
-                Text("LiDAR Lense")
-                    .font(.largeTitle)
-                    .foregroundColor(.white)
-                Spacer()
-                NavigationLink(destination: ContentView().edgesIgnoringSafeArea(.all)) {
-                    Text("Start")
-                        .font(.title)
-                        .padding()
-                        .background(Color.blue)
+                VStack {
+                    Text("LiDAR Lense")
+                        .font(.largeTitle)
                         .foregroundColor(.white)
-                        .cornerRadius(10)
+                    Text("by Hunter")
+                        .font(.title2)
+                        .foregroundColor(.white)
+                }
+                Spacer()
+                if isLoading {
+                    ProgressView("Loading...")
+                        .progressViewStyle(CircularProgressViewStyle())
+                        .padding()
+                } else {
+                    NavigationLink(destination: ContentView()) {
+                        Text("Start")
+                            .font(.title)
+                            .padding()
+                            .background(Color.blue)
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                    }
+                    .isDetailLink(false)
+                    .disabled(isLoading)
                 }
                 Spacer()
             }
