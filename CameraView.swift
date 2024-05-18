@@ -55,6 +55,7 @@ struct CameraView: UIViewControllerRepresentable {
         private var lastVisionRequestTime = Date()
         private var zoomIndicator: UILabel?
         private var lastPinchTime = Date()
+        private var currentZoomLevel: CGFloat = 1.0
 
         init(parent: CameraView) {
             self.parent = parent
@@ -135,11 +136,15 @@ struct CameraView: UIViewControllerRepresentable {
         @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
             guard let sceneView = sceneView else { return }
             if gesture.state == .changed {
-                let scale = CGFloat(gesture.scale)
-                let camera = sceneView.pointOfView?.camera
-                camera?.fieldOfView /= scale
+                let scale = gesture.scale
+                let newZoomLevel = currentZoomLevel * scale
+                if newZoomLevel >= 0.5 && newZoomLevel <= 15.0 {
+                    currentZoomLevel = newZoomLevel
+                    let camera = sceneView.pointOfView?.camera
+                    camera?.orthographicScale = 1.0 / Double(currentZoomLevel)
+                    showZoomIndicator(currentZoomLevel)
+                }
                 gesture.scale = 1.0
-                showZoomIndicator(camera?.fieldOfView ?? 60)
                 lastPinchTime = Date()
             }
         }
@@ -147,7 +152,7 @@ struct CameraView: UIViewControllerRepresentable {
         private func showZoomIndicator(_ zoomLevel: CGFloat) {
             zoomIndicator?.removeFromSuperview()
             zoomIndicator = UILabel(frame: CGRect(x: 20, y: 20, width: 100, height: 40))
-            zoomIndicator?.text = String(format: "%.1f", zoomLevel)
+            zoomIndicator?.text = String(format: "%.1fx", zoomLevel)
             zoomIndicator?.textColor = .white
             zoomIndicator?.backgroundColor = UIColor.black.withAlphaComponent(0.5)
             zoomIndicator?.textAlignment = .center

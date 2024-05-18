@@ -3,24 +3,22 @@ import SwiftUI
 struct ContentView: View {
     @State private var showObjectDetection = false
     @State private var useFeet = false
+    @State private var flashOn = false
     @State private var showMenu = false
     @State private var showCameraMenu = false
-    @State private var flashOn = false
 
     var body: some View {
         ZStack {
             CameraView(showObjectDetection: $showObjectDetection, useFeet: $useFeet, flashOn: $flashOn)
                 .edgesIgnoringSafeArea(.all)
-            
+
             VStack {
                 Spacer()
                 HStack {
                     Button(action: {
                         withAnimation {
                             showMenu.toggle()
-                            if showCameraMenu {
-                                showCameraMenu = false
-                            }
+                            showCameraMenu = false
                         }
                     }) {
                         Image(systemName: "line.horizontal.3")
@@ -36,9 +34,7 @@ struct ContentView: View {
                     Button(action: {
                         withAnimation {
                             showCameraMenu.toggle()
-                            if showMenu {
-                                showMenu = false
-                            }
+                            showMenu = false
                         }
                     }) {
                         Image(systemName: "camera")
@@ -50,10 +46,9 @@ struct ContentView: View {
                             .clipShape(Circle())
                     }
                     .padding()
-
                     Spacer()
                 }
-                
+
                 if showMenu {
                     VStack(spacing: 16) {
                         Toggle("Show Object Detection", isOn: $showObjectDetection)
@@ -62,7 +57,7 @@ struct ContentView: View {
                             .background(Color.black.opacity(0.7))
                             .cornerRadius(10)
                             .foregroundColor(.white)
-                        
+
                         Toggle("Use Feet", isOn: $useFeet)
                             .toggleStyle(SwitchToggleStyle(tint: .blue))
                             .padding()
