@@ -6,6 +6,7 @@ import AVFoundation
 struct CameraView: UIViewControllerRepresentable {
     @Binding var showObjectDetection: Bool
     @Binding var useFeet: Bool
+    @Binding var flashOn: Bool
 
     func makeCoordinator() -> Coordinator {
         return Coordinator(parent: self)
@@ -19,6 +20,9 @@ struct CameraView: UIViewControllerRepresentable {
         arView.session.delegate = context.coordinator
         arView.scene = SCNScene()
 
+        let pinchGesture = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.handlePinch(_:)))
+        arView.addGestureRecognizer(pinchGesture)
+
         viewController.view.addSubview(arView)
 
         let configuration = ARWorldTrackingConfiguration()
@@ -28,7 +32,6 @@ struct CameraView: UIViewControllerRepresentable {
         arView.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
 
         context.coordinator.sceneView = arView
-
         context.coordinator.setupVisionModel()
 
         return viewController
@@ -37,7 +40,9 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         context.coordinator.showObjectDetection = showObjectDetection
         context.coordinator.useFeet = useFeet
+        context.coordinator.flashOn = flashOn
         context.coordinator.updateObjectDetection()
+        context.coordinator.updateFlashSettings()
     }
 
     class Coordinator: NSObject, ARSCNViewDelegate, ARSessionDelegate {
@@ -45,9 +50,11 @@ struct CameraView: UIViewControllerRepresentable {
         var sceneView: ARSCNView?
         var showObjectDetection: Bool = false
         var useFeet: Bool = false
-
+        var flashOn: Bool = false
         private var request: VNCoreMLRequest?
         private var lastVisionRequestTime = Date()
+        private var zoomIndicator: UILabel?
+        private var lastPinchTime = Date()
 
         init(parent: CameraView) {
             self.parent = parent
@@ -110,6 +117,47 @@ struct CameraView: UIViewControllerRepresentable {
                     if subview is UILabel || subview is UIView {
                         subview.removeFromSuperview()
                     }
+                }
+            }
+        }
+
+        func updateFlashSettings() {
+            guard let device = AVCaptureDevice.default(for: .video) else { return }
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = flashOn ? .on : .off
+                device.unlockForConfiguration()
+            } catch {
+                print("Torch could not be used")
+            }
+        }
+
+        @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let sceneView = sceneView else { return }
+            if gesture.state == .changed {
+                let scale = CGFloat(gesture.scale)
+                let camera = sceneView.pointOfView?.camera
+                camera?.fieldOfView /= scale
+                gesture.scale = 1.0
+                showZoomIndicator(camera?.fieldOfView ?? 60)
+                lastPinchTime = Date()
+            }
+        }
+
+        private func showZoomIndicator(_ zoomLevel: CGFloat) {
+            zoomIndicator?.removeFromSuperview()
+            zoomIndicator = UILabel(frame: CGRect(x: 20, y: 20, width: 100, height: 40))
+            zoomIndicator?.text = String(format: "%.1f", zoomLevel)
+            zoomIndicator?.textColor = .white
+            zoomIndicator?.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            zoomIndicator?.textAlignment = .center
+            zoomIndicator?.layer.cornerRadius = 5
+            zoomIndicator?.layer.masksToBounds = true
+            sceneView?.addSubview(zoomIndicator!)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                if Date().timeIntervalSince(self.lastPinchTime) >= 1.0 {
+                    self.zoomIndicator?.removeFromSuperview()
                 }
             }
         }
