@@ -4,7 +4,7 @@ import SwiftUI
 struct LiDARLenseApp: App {
     var body: some Scene {
         WindowGroup {
-            MenuView()
+            ScannerView()
         }
     }
 }
