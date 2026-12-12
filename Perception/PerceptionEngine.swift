@@ -28,8 +28,8 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
     private var configStorage = PerceptionConfig()
     private var busy = false
     private var lastProcessed: TimeInterval = 0
-    /// ~15 Hz is plenty for walking speed and keeps the phone cool.
-    private let minFrameInterval: TimeInterval = 1.0 / 15.0
+    /// ~10 Hz is plenty for walking speed and keeps the phone cool.
+    private let minFrameInterval: TimeInterval = 1.0 / 10.0
 
     // workQueue only
     private var detector: ObjectDetector?
@@ -274,7 +274,10 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
             let sorted = bucket.sorted { $0.distance < $1.distance }
             let pick = sorted[min(sorted.count - 1, max(2, sorted.count / 40))]
             sectors[i] = pick.distance
-            if pick.distance < (nearest?.distance ?? .infinity) {
+            // Only the middle sectors (the path you are walking) count as "the" obstacle;
+            // the outer ones just feed the on-screen bar.
+            let inWalkingPath = i > 0 && i < sectorCount - 1
+            if inWalkingPath, pick.distance < (nearest?.distance ?? .infinity) {
                 nearest = Obstacle(distance: pick.distance, direction: simd_normalize(pick.point))
             }
         }

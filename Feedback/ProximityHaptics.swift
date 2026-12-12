@@ -28,9 +28,9 @@ final class ProximityHaptics {
     }
 
     private func tick() {
-        guard let p = proximity else { return }
+        guard let p = proximity, p > 0.35 else { return }
         let now = CACurrentMediaTime()
-        let interval = Double(0.9 - 0.8 * p) // 0.9 s far … 0.1 s touching
+        let interval = Double(1.0 - 0.8 * p) // slower when farther, faster when touching
         guard now - lastTap >= interval else { return }
         lastTap = now
         generator.impactOccurred(intensity: CGFloat(0.35 + 0.65 * p))

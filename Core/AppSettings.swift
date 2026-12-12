@@ -69,6 +69,8 @@ final class AppSettings {
     var showBoxes: Bool { didSet { defaults.set(showBoxes, forKey: "showBoxes") } }
     var showOutOfRange: Bool { didSet { defaults.set(showOutOfRange, forKey: "showOutOfRange") } }
     var minConfidence: Float { didSet { defaults.set(minConfidence, forKey: "minConfidence") } }
+    /// Silences all sounds and speech. Deliberately not saved, so the app never starts silent by surprise.
+    var muted = false
 
     init() {
         let d = UserDefaults.standard
@@ -87,9 +89,9 @@ final class AppSettings {
         speechEnabled = bool("speechEnabled", true)
         announceNewObjects = bool("announceNewObjects", true)
         speechRate = float("speechRate", 1.0)
-        hapticsEnabled = bool("hapticsEnabled", true)
+        hapticsEnabled = bool("hapticsEnabled", false)
         showBoxes = bool("showBoxes", true)
-        showOutOfRange = bool("showOutOfRange", true)
+        showOutOfRange = bool("showOutOfRange", false)
         minConfidence = float("minConfidence", 0.45)
     }
 }

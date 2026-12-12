@@ -33,7 +33,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
         let now = CACurrentMediaTime()
         let presentIDs = Set(objects.map(\.id))
         announced = announced.filter { presentIDs.contains($0.key) }
-        recentLabels = recentLabels.filter { now - $0.value < 6 }
+        recentLabels = recentLabels.filter { now - $0.value < 15 }
 
         // 1. Urgent: something is about to be walked into.
         let dangerDistance = max(0.5, min(0.8, range * 0.3))
@@ -45,7 +45,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
 
-        guard announceNew, !synthesizer.isSpeaking, now - lastAnnouncement > 0.8 else { return }
+        guard announceNew, !synthesizer.isSpeaking, now - lastAnnouncement > 2.5 else { return }
 
         // 2. New object in range, or a known one that just moved into the "close" band.
         func band(_ d: Float) -> Int { d < range * 0.35 ? 0 : 1 }

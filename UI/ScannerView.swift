@@ -4,12 +4,44 @@ import SwiftUI
 struct ScannerView: View {
     @State private var model = ScannerModel()
     @State private var showSettings = false
+    /// Hides every panel so just the camera, boxes and crosshair remain. Remembered between launches.
+    @AppStorage("controlsHidden") private var controlsHidden = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
             camera
 
+            if model.isRunning {
+                scanningLayer
+            } else {
+                Color.black.opacity(0.85).ignoresSafeArea()
+                VStack(spacing: 10) {
+                    TopBar(model: model, showSettings: $showSettings)
+                    StartPanel(model: model)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+            }
+        }
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+        .animation(.easeInOut(duration: 0.25), value: model.isRunning)
+        .sheet(isPresented: $showSettings, onDismiss: model.settingsChanged) {
+            SettingsView(model: model)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.appDidBecomeActive()
+            case .background: model.appDidEnterBackground()
+            default: break
+            }
+        }
+        .accessibilityAction(.magicTap) { model.describeScene() }
+    }
+
+    @ViewBuilder
+    private var scanningLayer: some View {
             if model.settings.showBoxes {
                 DetectionOverlay(
                     objects: model.snapshot.objects,
@@ -22,31 +54,38 @@ struct ScannerView: View {
 
             CenterReticle(distance: model.snapshot.centerDistance, range: model.settings.range, unit: model.settings.unit)
 
-            VStack(spacing: 10) {
-                TopBar(model: model, showSettings: $showSettings)
-                StatusBanner(model: model)
-                Spacer()
-                ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
-                    .padding(.horizontal, 28)
-                ControlPanel(model: model)
+            if controlsHidden {
+                VStack {
+                    Spacer()
+                    Button {
+                        withAnimation(.snappy(duration: 0.25)) { controlsHidden = false }
+                    } label: {
+                        Label("Show controls", systemImage: "eye.fill")
+                            .font(Theme.rounded(.title3, .bold))
+                            .padding(.horizontal, 24)
+                            .frame(minHeight: 60)
+                            .glassCard(cornerRadius: 30)
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+                .padding(.bottom, 12)
+                .transition(.opacity)
+            } else {
+                VStack(spacing: 10) {
+                    TopBar(model: model, showSettings: $showSettings) {
+                        withAnimation(.snappy(duration: 0.25)) { controlsHidden = true }
+                    }
+                    StatusBanner(model: model)
+                    Spacer()
+                    ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
+                        .padding(.horizontal, 28)
+                    ControlPanel(model: model)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 4)
-        }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
-        .sheet(isPresented: $showSettings, onDismiss: model.settingsChanged) {
-            SettingsView(model: model)
-        }
-        .onAppear { model.start() }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active: model.start()
-            case .background: model.stop()
-            default: break
-            }
-        }
-        .accessibilityAction(.magicTap) { model.describeScene() }
     }
 
     private var camera: some View {
@@ -69,21 +108,24 @@ struct ScannerView: View {
 private struct TopBar: View {
     let model: ScannerModel
     @Binding var showSettings: Bool
+    /// When set (while scanning), a Hide button replaces the app name.
+    var onHide: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "dot.radiowaves.forward")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Theme.accent)
-                Text("LiDAR Lense")
-                    .font(Theme.rounded(.headline, .bold))
+            if let onHide {
+                Button(action: onHide) {
+                    Label("Hide", systemImage: "eye.slash.fill")
+                        .font(Theme.rounded(.headline, .bold))
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .glassCard(cornerRadius: 22)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Hide controls")
+            } else {
+                brand
             }
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .glassCard(cornerRadius: 22)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
 
             Spacer()
 
@@ -101,6 +143,21 @@ private struct TopBar: View {
             .accessibilityLabel("Settings")
         }
         .foregroundStyle(.white)
+    }
+
+    private var brand: some View {
+            HStack(spacing: 8) {
+                Image(systemName: "dot.radiowaves.forward")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                Text("LiDAR Lense")
+                    .font(Theme.rounded(.headline, .bold))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .glassCard(cornerRadius: 22)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

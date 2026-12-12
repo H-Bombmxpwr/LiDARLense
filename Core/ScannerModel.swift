@@ -23,6 +23,9 @@ final class ScannerModel {
     @ObservationIgnored private let haptics = ProximityHaptics()
     @ObservationIgnored private var hasAnnouncedReady = false
     @ObservationIgnored private var viewportSize = CGSize(width: 390, height: 844)
+    /// Consecutive updates an obstacle has been seen; it must persist before it makes noise.
+    @ObservationIgnored private var obstacleStreak = 0
+    @ObservationIgnored private var resumeWhenActive = false
 
     init() {
         engine.onSnapshot = { [weak self] in self?.handle($0) }
@@ -55,6 +58,8 @@ final class ScannerModel {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        hasAnnouncedReady = false
+        obstacleStreak = 0
         UIApplication.shared.isIdleTimerDisabled = true
         engine.start()
         soundscape.start()
@@ -71,6 +76,39 @@ final class ScannerModel {
         haptics.stop()
         speech.stop()
         speech.reset()
+        snapshot = PerceptionSnapshot()
+        tracking = .starting
+        if torchOn { torchOn = false }
+    }
+
+    func toggleRunning() {
+        if isRunning {
+            stop()
+            if !settings.muted { speech.speak("Stopped.", interrupt: true) }
+        } else {
+            start()
+        }
+    }
+
+    /// Called when the app goes to the background / comes back.
+    func appDidEnterBackground() {
+        resumeWhenActive = isRunning
+        stop()
+    }
+
+    func appDidBecomeActive() {
+        if resumeWhenActive { start() }
+        resumeWhenActive = false
+    }
+
+    func toggleMute() {
+        settings.muted.toggle()
+        if settings.muted {
+            speech.stop()
+            soundscape.update(cues: [], volume: 0, ducked: false, directionBoost: settings.directionBoost, headphones: route.isHeadphones)
+        } else {
+            speech.speak("Sound on.", interrupt: true)
+        }
     }
 
     func setViewportSize(_ size: CGSize) {
@@ -91,6 +129,7 @@ final class ScannerModel {
     }
 
     func describeScene() {
+        guard isRunning else { return }
         speech.unit = settings.unit
         speech.rate = settings.speechRate
         speech.describe(objects: snapshot.objects, centerDistance: snapshot.centerDistance,
@@ -123,7 +162,7 @@ final class ScannerModel {
 
     private func handleTracking(_ status: TrackingStatus) {
         tracking = status
-        if status == .normal, !hasAnnouncedReady, settings.speechEnabled {
+        if status == .normal, isRunning, !hasAnnouncedReady, settings.speechEnabled, !settings.muted {
             hasAnnouncedReady = true
             speech.unit = settings.unit
             speech.speak("Ready. Range \(Units.spoken(settings.range, settings.unit)).", interrupt: false)
@@ -137,10 +176,14 @@ final class ScannerModel {
 
         let range = settings.range
         let inRange = objectsInRange
-        let obstacle = snapshot.nearestObstacle.flatMap { $0.distance <= range ? $0 : nil }
+        let rawObstacle = snapshot.nearestObstacle.flatMap { $0.distance <= range ? $0 : nil }
+        // Debounce: ignore obstacles that flicker in for a single update (LiDAR noise, the floor).
+        obstacleStreak = rawObstacle == nil ? 0 : obstacleStreak + 1
+        let obstacle = obstacleStreak >= 3 ? rawObstacle : nil
+        let audible = !settings.muted
 
         // Speech
-        if settings.speechEnabled {
+        if settings.speechEnabled, audible {
             speech.unit = settings.unit
             speech.rate = settings.speechRate
             speech.update(objects: inRange, obstacle: obstacle, range: range, announceNew: settings.announceNewObjects)
@@ -148,27 +191,33 @@ final class ScannerModel {
 
         // Spatial sound
         var cues: [SoundCue] = []
-        if settings.soundEnabled {
-            if settings.soundMode.includesObstacles, let obstacle {
+        // Only the single nearest recognized object gets a tone, to keep things calm.
+        let nearestObject = inRange.first { $0.distance != nil }
+        if settings.soundEnabled, audible {
+            // Skip the sonar tick when it would just duplicate the nearest object's tone.
+            let duplicatesObject = obstacle.map { o in
+                nearestObject.map { abs(($0.distance ?? 99) - o.distance) < 0.35 && abs($0.azimuth - o.azimuth) < 0.3 } ?? false
+            } ?? false
+            if settings.soundMode.includesObstacles, let obstacle,
+               !(duplicatesObject && settings.soundMode.includesObjects) {
                 let p = proximity(obstacle.distance, range)
                 cues.append(SoundCue(
                     key: "obstacle",
                     earcon: .obstacle(level: min(3, Int(p * 4))),
                     direction: obstacle.direction,
                     proximity: p,
-                    interval: 0.9 - 0.8 * Double(pow(p, 1.3)) // 0.9 s far … 0.1 s touching
+                    interval: 1.2 - 1.0 * Double(pow(p, 1.3)) // 1.2 s far … 0.2 s touching
                 ))
             }
             if settings.soundMode.includesObjects {
-                for object in inRange.prefix(3) {
-                    guard let d = object.distance else { continue }
+                if let object = nearestObject, let d = object.distance {
                     let p = proximity(d, range)
                     cues.append(SoundCue(
                         key: "object-\(object.id)",
                         earcon: .object(object.category),
                         direction: object.direction,
                         proximity: p,
-                        interval: 1.6 - 1.1 * Double(p)
+                        interval: 2.0 - 1.3 * Double(p)
                     ))
                 }
             }
