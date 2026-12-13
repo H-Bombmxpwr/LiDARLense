@@ -10,6 +10,23 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Picker("Mode", selection: Binding(get: { settings.mode }, set: model.setMode)) {
+                        ForEach(ScanMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.icon).tag(mode)
+                        }
+                    }
+                    if settings.mode == .find {
+                        Picker("Looking for", selection: Binding(get: { settings.findTarget }, set: model.setFindTarget)) {
+                            ForEach(FindTargets.all, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
+                    }
+                } header: {
+                    Text("Mode")
+                } footer: {
+                    Text(settings.mode.detail)
+                }
+
+                Section {
                     Picker("Units", selection: $settings.unit) {
                         ForEach(DistanceUnit.allCases) { Text($0.title).tag($0) }
                     }
@@ -28,7 +45,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Spatial sound", isOn: $settings.soundEnabled)
-                    Picker("Play sounds for", selection: $settings.soundMode) {
+                    Picker("Explore mode sounds", selection: $settings.soundMode) {
                         ForEach(SoundMode.allCases) { Text($0.title).tag($0) }
                     }
                     LabeledSlider(title: "Volume", value: $settings.volume, range: 0.1...1, format: { "\(Int($0 * 100))%" })
@@ -43,7 +60,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Sound")
                 } footer: {
-                    Text(settings.soundMode.detail + " Closer things repeat faster and louder. Use headphones to hear direction.")
+                    Text("In Explore: " + settings.soundMode.detail + " Closer things repeat faster and louder. Use headphones to hear direction.")
                 }
 
                 Section {
@@ -63,18 +80,16 @@ struct SettingsView: View {
                 } header: {
                     Text("Sound guide")
                 } footer: {
-                    Text("Tap to learn what each sound means.")
+                    Text("Tap to learn what each sound means. Scanning is paused while Settings is open.")
                 }
 
                 Section("Voice") {
                     Toggle("Spoken announcements", isOn: $settings.speechEnabled)
                     Toggle("Announce new objects", isOn: $settings.announceNewObjects)
+                        // Walk only names people, animals and vehicles; Explore names everything.
                         .disabled(!settings.speechEnabled)
                     LabeledSlider(title: "Speaking rate", value: $settings.speechRate, range: 0.6...1.6, format: { String(format: "%.1f×", $0) })
                         .disabled(!settings.speechEnabled)
-                    Button("Describe surroundings now") {
-                        model.describeScene()
-                    }
                 }
 
                 Section {
@@ -103,7 +118,7 @@ struct SettingsView: View {
 
                 Section("Tips") {
                     Text("Hold the phone upright at chest height, pointing where you're walking.")
-                    Text("Double-tap anywhere on the camera, or use the VoiceOver magic tap (two-finger double-tap), to hear everything in view.")
+                    Text("Double-tap anywhere on the camera, or use the VoiceOver magic tap (two-finger double-tap), to Describe. What it says depends on the mode.")
                 }
             }
             .navigationTitle("Settings")

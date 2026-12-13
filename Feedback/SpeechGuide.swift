@@ -13,6 +13,12 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     private var recentLabels: [String: TimeInterval] = [:]
     private var lastWarning: TimeInterval = 0
     private var lastAnnouncement: TimeInterval = 0
+    private var lastDetour: TimeInterval = 0
+    /// Find mode: whether the target is currently in view, and whether "within reach" was said.
+    private var targetVisible = false
+    private var targetReached = false
+    private var targetLostAt: TimeInterval?
+    private var pending: AVSpeechUtterance?
 
     var rate: Float = 1
     var unit: DistanceUnit = .meters
@@ -26,6 +32,9 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     func reset() {
         announced.removeAll()
         recentLabels.removeAll()
+        targetVisible = false
+        targetReached = false
+        targetLostAt = nil
     }
 
     /// Called for every perception update with objects already filtered to the selected range.
@@ -64,6 +73,79 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
         speak("\(object.label.capitalized), \(Units.spoken(distance, unit)), \(Direction.word(object.azimuth)).", interrupt: false)
     }
 
+    /// Walk mode: when the path straight ahead is blocked but a side is open, say which side.
+    /// `sectors` are nearest distances left → right (nil = clear).
+    func suggestDetour(sectors: [Float?], range: Float) {
+        let now = CACurrentMediaTime()
+        guard sectors.count == 5, now - lastDetour > 6, now - lastWarning > 2, !synthesizer.isSpeaking else { return }
+        let blockedAt = range * 0.5
+        func open(_ d: Float?) -> Bool { (d ?? .infinity) > range * 0.85 }
+        guard let ahead = sectors[2], ahead < blockedAt else { return }
+        let leftOpen = open(sectors[0]) && open(sectors[1])
+        let rightOpen = open(sectors[3]) && open(sectors[4])
+        let advice: String
+        switch (leftOpen, rightOpen) {
+        case (true, true): advice = "Blocked ahead. Open on both sides."
+        case (true, false): advice = "Blocked ahead. Clearer to the left."
+        case (false, true): advice = "Blocked ahead. Clearer to the right."
+        case (false, false): return
+        }
+        lastDetour = now
+        speak(advice, interrupt: false)
+    }
+
+    /// Find mode: announces when the target comes into view, when it's within reach, and when it's lost.
+    func updateFind(target: TrackedObject?, label: String) {
+        let now = CACurrentMediaTime()
+        guard let target, let d = target.distance else {
+            if targetVisible {
+                if let lost = targetLostAt {
+                    if now - lost > 2.5 {
+                        targetVisible = false
+                        targetReached = false
+                        targetLostAt = nil
+                        speak("Lost the \(label).", interrupt: false)
+                    }
+                } else {
+                    targetLostAt = now
+                }
+            }
+            return
+        }
+        targetLostAt = nil
+        if !targetVisible {
+            targetVisible = true
+            speak("\(label.capitalized), \(Units.spoken(d, unit)), \(Direction.word(target.azimuth)).", interrupt: true)
+        } else if !targetReached, d < 0.7 {
+            targetReached = true
+            speak("\(label.capitalized) within reach, \(Direction.word(target.azimuth)).", interrupt: true)
+        } else if targetReached, d > 1.2 {
+            targetReached = false
+        }
+    }
+
+    /// Find mode Describe: where the target is, or that it isn't in view.
+    func describeTarget(_ target: TrackedObject?, label: String) {
+        if let target, let d = target.distance {
+            speak("\(label.capitalized), \(Units.spoken(d, unit)), \(Direction.word(target.azimuth)).", interrupt: true)
+        } else {
+            speak("No \(label) in view. Turn slowly.", interrupt: true)
+        }
+    }
+
+    /// Point mode Describe: what's under the crosshair.
+    func describePoint(object: TrackedObject?, centerDistance: Float?) {
+        switch (object, centerDistance) {
+        case let (object?, d):
+            let distance = (object.distance ?? d).map { ", \(Units.spoken($0, unit))" } ?? ""
+            speak("\(object.label.capitalized)\(distance).", interrupt: true)
+        case let (nil, d?):
+            speak("Surface, \(Units.spoken(d, unit)).", interrupt: true)
+        case (nil, nil):
+            speak("Nothing measured. Try pointing at something closer.", interrupt: true)
+        }
+    }
+
     /// Reads out the whole scene, nearest first.
     func describe(objects: [TrackedObject], centerDistance: Float?, obstacle: Obstacle?, range: Float) {
         var parts: [String] = []
@@ -92,18 +174,35 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func speak(_ text: String, interrupt: Bool) {
-        if interrupt, synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .word)
-        }
         let utterance = AVSpeechUtterance(string: text)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * rate)
         // Respect the user's VoiceOver voice and rate when VoiceOver is on.
         utterance.prefersAssistiveTechnologySettings = true
+
+        // Stopping is asynchronous: an utterance queued right after `stopSpeaking` can be thrown away
+        // with the one being cancelled (this is what made Describe silently do nothing while another
+        // announcement was playing). So hold it until the cancel has actually happened.
+        if interrupt, synthesizer.isSpeaking || pending != nil {
+            pending = utterance
+            if !synthesizer.stopSpeaking(at: .immediate) { flushPending() }
+            return
+        }
+        if pending != nil {
+            // An interrupting line is waiting; don't sneak in ahead of it.
+            return
+        }
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        pending = nil
         synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    private func flushPending() {
+        guard let next = pending else { return }
+        pending = nil
+        synthesizer.speak(next)
     }
 
     // MARK: - AVSpeechSynthesizerDelegate
@@ -114,9 +213,15 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         isSpeaking = synthesizer.isSpeaking
+        DispatchQueue.main.async { [weak self] in self?.flushPending() }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        isSpeaking = synthesizer.isSpeaking
+        // Let the synthesizer finish tearing down its queue before handing it the next line.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isSpeaking = self.synthesizer.isSpeaking
+            self.flushPending()
+        }
     }
 }

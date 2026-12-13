@@ -12,7 +12,7 @@ struct ScannerView: View {
         ZStack {
             camera
 
-            if model.isRunning {
+            if model.isRunning || model.isPausedForSettings {
                 scanningLayer
             } else {
                 Color.black.opacity(0.85).ignoresSafeArea()
@@ -27,8 +27,11 @@ struct ScannerView: View {
         .background(Color.black)
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.25), value: model.isRunning)
-        .sheet(isPresented: $showSettings, onDismiss: model.settingsChanged) {
+        .sheet(isPresented: $showSettings, onDismiss: model.resumeAfterSettings) {
             SettingsView(model: model)
+        }
+        .onChange(of: showSettings) { _, open in
+            if open { model.pauseForSettings() }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -61,9 +64,9 @@ struct ScannerView: View {
                         withAnimation(.snappy(duration: 0.25)) { controlsHidden = false }
                     } label: {
                         Label("Show controls", systemImage: "eye.fill")
-                            .font(Theme.rounded(.title3, .bold))
-                            .padding(.horizontal, 24)
-                            .frame(minHeight: 60)
+                            .font(Theme.rounded(.headline, .bold))
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 48)
                             .glassCard(cornerRadius: 30)
                             .foregroundStyle(.white)
                     }
@@ -108,56 +111,74 @@ struct ScannerView: View {
 private struct TopBar: View {
     let model: ScannerModel
     @Binding var showSettings: Bool
-    /// When set (while scanning), a Hide button replaces the app name.
+    /// When set (while scanning), shows a button that hides all the controls.
     var onHide: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let onHide {
-                Button(action: onHide) {
-                    Label("Hide", systemImage: "eye.slash.fill")
-                        .font(Theme.rounded(.headline, .bold))
-                        .padding(.horizontal, 16)
-                        .frame(height: 44)
-                        .glassCard(cornerRadius: 22)
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("Hide controls")
-            } else {
-                brand
-            }
+        HStack(spacing: 8) {
+            ModeMenu(model: model)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             AudioRouteChip(route: model.route)
 
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .glassCard(cornerRadius: 22)
+            if let onHide {
+                IconChip(systemImage: "eye.slash.fill", action: onHide)
+                    .accessibilityLabel("Hide controls")
             }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("Settings")
+
+            IconChip(systemImage: "slider.horizontal.3") { showSettings = true }
+                .accessibilityLabel("Settings")
         }
         .foregroundStyle(.white)
     }
+}
 
-    private var brand: some View {
-            HStack(spacing: 8) {
-                Image(systemName: "dot.radiowaves.forward")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Theme.accent)
-                Text("LiDAR Lense")
-                    .font(Theme.rounded(.headline, .bold))
+/// Top-left chip showing the current mode; tap to switch.
+private struct ModeMenu: View {
+    let model: ScannerModel
+
+    var body: some View {
+        Menu {
+            Picker("Mode", selection: Binding(get: { model.settings.mode }, set: model.setMode)) {
+                ForEach(ScanMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.icon).tag(mode)
+                }
             }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: model.settings.mode.icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                Text(model.settings.mode.title)
+                    .font(Theme.rounded(.subheadline, .bold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize()
             .padding(.horizontal, 14)
             .frame(height: 44)
             .glassCard(cornerRadius: 22)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            .foregroundStyle(.white)
+        }
+        .accessibilityLabel("Mode: \(model.settings.mode.title)")
+        .accessibilityHint("Choose between Walk, Explore, Find and Point")
+    }
+}
+
+private struct IconChip: View {
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .glassCard(cornerRadius: 22)
+        }
+        .buttonStyle(PressableStyle())
     }
 }
 
@@ -165,18 +186,10 @@ private struct AudioRouteChip: View {
     let route: AudioRouteMonitor
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: route.isHeadphones ? "headphones" : "speaker.wave.2.fill")
-                .font(.system(size: 14, weight: .bold))
-            Text(route.isHeadphones ? route.outputName : "Speaker")
-                .font(Theme.rounded(.subheadline, .semibold))
-                .lineLimit(1)
-                .frame(maxWidth: 110)
-                .fixedSize()
-        }
-        .foregroundStyle(route.isHeadphones ? Theme.far : Theme.near)
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        Image(systemName: route.isHeadphones ? "headphones" : "speaker.wave.2.fill")
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(route.isHeadphones ? Theme.far : Theme.near)
+            .frame(width: 44, height: 44)
         .glassCard(cornerRadius: 22)
         .overlay {
             // The real system picker sits on top, nearly invisible, so a tap opens the output menu.
@@ -207,6 +220,9 @@ private struct StatusBanner: View {
     }
 
     private var message: (text: String, icon: String)? {
+        if model.isPausedForSettings {
+            return ("Paused while Settings is open.", "pause.fill")
+        }
         switch model.tracking {
         case .unavailable(let text): return (text, "exclamationmark.triangle.fill")
         case .limited(let text): return (text, "hand.raised.fill")

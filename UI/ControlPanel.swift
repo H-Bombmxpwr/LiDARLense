@@ -1,14 +1,19 @@
 import SwiftUI
 
-/// Bottom card: what's nearest, the range selector, and big, easy-to-hit controls.
+/// Bottom card: what matters most right now, the range (or Find target), and a single row of
+/// compact controls, so most of the screen stays camera.
 struct ControlPanel: View {
     let model: ScannerModel
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             NearestReadout(model: model)
-            RangeSelector(settings: model.settings, onChange: model.announceRange)
-            HStack(spacing: 10) {
+            if model.settings.mode == .find {
+                FindTargetPicker(model: model)
+            } else {
+                RangeSelector(settings: model.settings, compact: true, onChange: model.announceRange)
+            }
+            HStack(spacing: 8) {
                 ActionButton(
                     title: model.settings.muted ? "Unmute" : "Mute",
                     systemImage: model.settings.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -22,7 +27,7 @@ struct ControlPanel: View {
                     title: "Describe",
                     systemImage: "text.viewfinder",
                     isOn: nil,
-                    hint: "Reads out everything in view"
+                    hint: describeHint
                 ) {
                     model.describeScene()
                 }
@@ -34,21 +39,61 @@ struct ControlPanel: View {
                 ) {
                     model.toggleTorch()
                 }
+                ActionButton(
+                    title: "Stop",
+                    systemImage: "stop.fill",
+                    isOn: nil,
+                    tint: Theme.close.opacity(0.9),
+                    foreground: .white,
+                    hint: "Stops scanning"
+                ) {
+                    model.toggleRunning()
+                }
             }
-            Button {
-                model.toggleRunning()
-            } label: {
-                Label("Stop", systemImage: "stop.fill")
-                    .font(Theme.rounded(.title3, .bold))
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .background(Theme.close.opacity(0.9), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .foregroundStyle(.white)
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("Stop scanning")
         }
-        .padding(16)
-        .glassCard()
+        .padding(12)
+        .glassCard(cornerRadius: 24)
+    }
+
+    private var describeHint: String {
+        switch model.settings.mode {
+        case .walk, .explore: return "Reads out everything in view"
+        case .find: return "Says where the \(model.settings.findTarget) is"
+        case .point: return "Says what the crosshair is pointing at"
+        }
+    }
+}
+
+/// Find mode: choose what to look for.
+struct FindTargetPicker: View {
+    let model: ScannerModel
+
+    var body: some View {
+        Menu {
+            Picker("Looking for", selection: Binding(get: { model.settings.findTarget }, set: model.setFindTarget)) {
+                ForEach(FindTargets.all, id: \.self) { Text($0.capitalized).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "scope")
+                    .foregroundStyle(Theme.accent)
+                Text("Looking for")
+                    .foregroundStyle(.secondary)
+                Text(model.settings.findTarget.capitalized)
+                    .fontWeight(.bold)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(Theme.rounded(.subheadline, .semibold))
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .foregroundStyle(.white)
+        }
+        .accessibilityLabel("Looking for \(model.settings.findTarget)")
+        .accessibilityHint("Choose what kind of object to find")
     }
 }
 
@@ -104,53 +149,46 @@ struct NearestReadout: View {
     let model: ScannerModel
 
     var body: some View {
-        let settings = model.settings
-        let summary = model.nearestSummary
-        let color = Theme.proximityColor(summary?.distance, range: settings.range)
+        let r = model.readout
+        let color = Theme.proximityColor(r.distance, range: model.settings.mode == .find ? 5 : model.settings.range)
+        let idle = r.distance == nil
 
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(summary == nil ? Theme.far.opacity(0.18) : color.opacity(0.22))
-                    .frame(width: 54, height: 54)
-                Image(systemName: summary == nil ? "checkmark" : "arrow.up")
-                    .font(.system(size: 24, weight: .heavy))
-                    .foregroundStyle(summary == nil ? Theme.far : color)
-                    .rotationEffect(.radians(Double(summary?.azimuth ?? 0) * 1.5))
+                    .fill(idle ? Theme.far.opacity(0.18) : color.opacity(0.22))
+                    .frame(width: 40, height: 40)
+                Image(systemName: r.icon)
+                    .font(.system(size: 18, weight: .heavy))
+                    .foregroundStyle(idle ? Theme.far : color)
+                    .rotationEffect(.radians(r.icon == "arrow.up" ? Double(r.azimuth ?? 0) * 1.5 : 0))
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary?.title ?? "Path clear")
-                    .font(Theme.rounded(.title2, .bold))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(r.title)
+                    .font(Theme.rounded(.headline, .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(subtitle(summary, settings))
-                    .font(Theme.rounded(.headline, .medium).monospacedDigit())
+                Text(r.detail)
+                    .font(Theme.rounded(.subheadline, .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .contentTransition(.numericText())
             }
             Spacer(minLength: 0)
         }
         .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.2), value: summary?.title)
+        .animation(.easeOut(duration: 0.2), value: r.title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText(summary, settings))
+        .accessibilityLabel("\(r.title). \(r.detail).")
         .accessibilityAddTraits(.updatesFrequently)
-    }
-
-    private func subtitle(_ summary: (title: String, distance: Float, azimuth: Float)?, _ settings: AppSettings) -> String {
-        guard let summary else { return "Nothing within \(Units.rangeLabel(settings.range, settings.unit))" }
-        return "\(Units.display(summary.distance, settings.unit)) · \(Direction.word(summary.azimuth))"
-    }
-
-    private func accessibilityText(_ summary: (title: String, distance: Float, azimuth: Float)?, _ settings: AppSettings) -> String {
-        guard let summary else { return "Path clear. Nothing within \(Units.spoken(settings.range, settings.unit))." }
-        return "Nearest: \(summary.title), \(Units.spoken(summary.distance, settings.unit)), \(Direction.word(summary.azimuth))."
     }
 }
 
 struct RangeSelector: View {
     @Bindable var settings: AppSettings
+    /// Single row without the caption, for the in-scan panel.
+    var compact = false
     var onChange: () -> Void = {}
 
     private var presets: [Float] { settings.unit.rangePresets }
@@ -160,6 +198,7 @@ struct RangeSelector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !compact {
             HStack {
                 Label("Range", systemImage: "scope")
                     .font(Theme.rounded(.caption, .bold))
@@ -170,6 +209,7 @@ struct RangeSelector: View {
                     .font(Theme.rounded(.caption))
                     .foregroundStyle(.secondary)
             }
+            }
             HStack(spacing: 6) {
                 ForEach(presets.indices, id: \.self) { i in
                     let selected = i == selectedIndex
@@ -178,7 +218,7 @@ struct RangeSelector: View {
                     } label: {
                         Text(Units.rangeLabel(presets[i], settings.unit))
                             .font(Theme.rounded(.subheadline, .bold).monospacedDigit())
-                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 36 : 54)
                             .background(selected ? Theme.accent : Color.white.opacity(0.08), in: Capsule())
                             .foregroundStyle(selected ? .black : .white)
                     }
@@ -214,28 +254,37 @@ struct ActionButton: View {
     let isOn: Bool?
     /// Overrides the background color (e.g. orange while muted).
     var tint: Color? = nil
+    var foreground: Color? = nil
     var hint: String = ""
     let action: () -> Void
 
+    @State private var taps = 0
+
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
+        Button {
+            taps += 1
+            action()
+        } label: {
+            VStack(spacing: 3) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 30, weight: .semibold))
-                    .frame(height: 34)
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(height: 22)
                 Text(title)
-                    .font(Theme.rounded(.headline, .bold))
+                    .font(Theme.rounded(.caption, .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity, minHeight: 92)
+            .frame(maxWidth: .infinity, minHeight: 54)
             .background(
                 tint ?? (isOn == true ? Theme.accent : Color.white.opacity(0.12)),
-                in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .foregroundStyle(tint != nil || isOn == true ? .black : .white)
+            .foregroundStyle(foreground ?? (tint != nil || isOn == true ? .black : .white))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
-        .sensoryFeedback(.impact(weight: .light), trigger: isOn ?? false)
+        // A tap you can feel, so it's clear the press registered even before anything is heard.
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .accessibilityLabel(title)
         .accessibilityValue(isOn.map { $0 ? "On" : "Off" } ?? "")
         .accessibilityHint(hint)

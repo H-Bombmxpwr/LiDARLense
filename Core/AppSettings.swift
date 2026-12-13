@@ -44,6 +44,57 @@ enum SoundMode: String, CaseIterable, Identifiable {
     var includesObjects: Bool { self != .obstacles }
 }
 
+/// What the app is helping with right now. Each mode answers one question, and stays quiet
+/// when the answer is "nothing to worry about".
+enum ScanMode: String, CaseIterable, Identifiable {
+    /// "Can I keep walking this way?" Obstacles in your path only, plus people and moving things.
+    case walk
+    /// "What's around me?" Every recognized object gets announced and a tone (the original mode).
+    case explore
+    /// "Where is the thing I want?" A homing beacon for one kind of object; everything else is silent.
+    case find
+    /// "What am I pointing at?" A cane-like tick for whatever is under the crosshair; tap to hear what it is.
+    case point
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .walk: return "Walk"
+        case .explore: return "Explore"
+        case .find: return "Find"
+        case .point: return "Point"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .walk: return "figure.walk"
+        case .explore: return "sparkle.magnifyingglass"
+        case .find: return "scope"
+        case .point: return "hand.point.up.left.fill"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .walk: return "Quiet unless something is in your path. Warns about obstacles and suggests the clearer side. Also mentions people and vehicles."
+        case .explore: return "Names everything it recognizes as it comes into range, with a tone for the nearest object and a tick for obstacles."
+        case .find: return "Pick a kind of object. A beacon plays from its direction and speeds up as you get closer. Everything else stays silent."
+        case .point: return "Aim the crosshair. A tick speeds up as the surface gets closer, like a cane. Tap Describe to hear what you're pointing at."
+        }
+    }
+}
+
+/// Things the object model can recognize that are worth searching for, using friendly names.
+enum FindTargets {
+    static let all = [
+        "person", "chair", "couch", "table", "bed", "toilet", "sink", "refrigerator", "microwave", "oven",
+        "TV", "laptop", "phone", "keyboard", "book", "cup", "bottle", "bowl", "backpack", "handbag",
+        "suitcase", "plant", "bench", "dog", "cat", "car", "bicycle",
+    ]
+}
+
 /// User preferences, persisted to UserDefaults. Read on the main thread.
 @Observable
 final class AppSettings {
@@ -57,6 +108,9 @@ final class AppSettings {
             range = unit.rangePresets.min(by: { abs($0 - range) < abs($1 - range) }) ?? range
         }
     }
+    var mode: ScanMode { didSet { defaults.set(mode.rawValue, forKey: "mode") } }
+    /// Friendly label searched for in Find mode.
+    var findTarget: String { didSet { defaults.set(findTarget, forKey: "findTarget") } }
     var soundEnabled: Bool { didSet { defaults.set(soundEnabled, forKey: "soundEnabled") } }
     var soundMode: SoundMode { didSet { defaults.set(soundMode.rawValue, forKey: "soundMode") } }
     var volume: Float { didSet { defaults.set(volume, forKey: "volume") } }
@@ -82,6 +136,8 @@ final class AppSettings {
         unit = savedUnit
         let savedRange = float("range", 3)
         range = savedUnit.rangePresets.min(by: { abs($0 - savedRange) < abs($1 - savedRange) }) ?? savedRange
+        mode = ScanMode(rawValue: d.string(forKey: "mode") ?? "") ?? .walk
+        findTarget = d.string(forKey: "findTarget") ?? "chair"
         soundEnabled = bool("soundEnabled", true)
         soundMode = SoundMode(rawValue: d.string(forKey: "soundMode") ?? "") ?? .everything
         volume = float("volume", 0.8)

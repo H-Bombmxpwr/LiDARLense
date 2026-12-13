@@ -37,6 +37,7 @@ final class SpatialSoundscape {
     private var directionBoost: Float = 1.8
     private var headphones = true
     private var running = false
+    private var previewGeneration = 0
 
     init() {
         for earcon in Earcon.all {
@@ -120,9 +121,28 @@ final class SpatialSoundscape {
     }
 
     /// Plays one cue right now, regardless of its rhythm (e.g. a confirmation tap).
-    func playOnce(_ earcon: Earcon, direction: SIMD3<Float> = SIMD3(0, 0, -1), proximity: Float = 0.6) {
+    /// Works when not scanning too (e.g. the sound guide in Settings): the engine is started just
+    /// for the sample and shut down again shortly after.
+    func playOnce(_ earcon: Earcon, direction: SIMD3<Float> = SIMD3(0, 0, -1), proximity: Float = 0.8, volume: Float? = nil) {
         queue.async { [self] in
+            if let volume { self.volume = volume }
+            if !engine.isRunning {
+                Self.configureSession()
+                engine.prepare()
+                do { try engine.start() } catch {
+                    print("LiDARLense: audio engine failed to start for preview: \(error)")
+                    return
+                }
+            }
             play(SoundCue(key: "once", earcon: earcon, direction: direction, proximity: proximity, interval: 1))
+            previewGeneration += 1
+            let generation = previewGeneration
+            queue.asyncAfter(deadline: .now() + 1.5) { [self] in
+                // Only stop if scanning didn't start meanwhile and no newer preview is playing.
+                guard !running, generation == previewGeneration else { return }
+                voices.forEach { $0.stop() }
+                engine.stop()
+            }
         }
     }
 
