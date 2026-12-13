@@ -206,8 +206,6 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
 
         // 2. Measure everything against the LiDAR depth map.
         var detections: [FrameDetection] = []
-        // Modes that look past LiDAR's reliable range (~5 m) top up with ARKit raycasts.
-        let far = cfg.range > 5.01 || cfg.detection != .everything
         let floor = floorHeight(in: frame, cameraY: geometry.cameraPosition.y)
         let floorY = floor.y
 
@@ -219,17 +217,15 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
                 snapshot.nearestObstacle = scan.nearest
                 snapshot.drop = scan.drop
 
-                let center = sampler.robustDepth(in: CGRect(x: 0.47, y: 0.47, width: 0.06, height: 0.06), percentile: 0.5)
-                    .map { geometry.world(geometry.cameraPoint(rawX: 0.5, rawY: 0.5, depth: $0)) }
-                snapshot.centerDistance = reachFurther(center, frame: frame, rawX: 0.5, rawY: 0.5, geometry: geometry, enabled: far)
-                    .map { simd_distance($0, geometry.cameraPosition) }
+                if let z = sampler.robustDepth(in: CGRect(x: 0.47, y: 0.47, width: 0.06, height: 0.06), percentile: 0.5) {
+                    snapshot.centerDistance = simd_length(geometry.cameraPoint(rawX: 0.5, rawY: 0.5, depth: z))
+                }
 
                 for c in candidates {
                     let cx = Float(c.raw.midX), cy = Float(c.raw.midY)
                     // Sample the middle of the box, where the object (not the background) usually is.
                     let inner = c.raw.insetBy(dx: c.raw.width * 0.25, dy: c.raw.height * 0.25)
-                    let lidar = sampler.robustDepth(in: inner).map { geometry.world(geometry.cameraPoint(rawX: cx, rawY: cy, depth: $0)) }
-                    let point = reachFurther(lidar, frame: frame, rawX: cx, rawY: cy, geometry: geometry, enabled: far)
+                    let point = sampler.robustDepth(in: inner).map { geometry.world(geometry.cameraPoint(rawX: cx, rawY: cy, depth: $0)) }
                     detections.append(FrameDetection(
                         label: c.label,
                         confidence: c.confidence,
@@ -385,19 +381,6 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         }
         if let y = classified ?? lowest { return (y, true) }
         return (cameraY - 1.25, false)
-    }
-
-    /// LiDAR is rated to about 5 m; past ~4.5 m its readings saturate or drop out. Then ask ARKit for
-    /// a raycast against the surfaces it has estimated from camera tracking, which reaches further
-    /// (less precisely), and keep whichever is farther. World-space points in and out.
-    private func reachFurther(_ lidar: SIMD3<Float>?, frame: ARFrame, rawX: Float, rawY: Float,
-                              geometry: CameraGeometry, enabled: Bool) -> SIMD3<Float>? {
-        guard enabled else { return lidar }
-        let lidarDistance = lidar.map { simd_distance($0, geometry.cameraPosition) }
-        guard (lidarDistance ?? .infinity) > 4.5, let hit = raycastPoint(frame, rawX: rawX, rawY: rawY) else { return lidar }
-        let hitDistance = simd_distance(hit, geometry.cameraPosition)
-        guard hitDistance <= 12 else { return lidar }
-        return hitDistance > (lidarDistance ?? 0) ? hit : lidar
     }
 
     private func raycastDistance(_ frame: ARFrame, rawX: Float, rawY: Float, geometry: CameraGeometry) -> Float? {

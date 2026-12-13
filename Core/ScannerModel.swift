@@ -402,8 +402,8 @@ final class ScannerModel {
             speech.updateFind(target: target, label: label) { [weak self] in self?.memoryHint(for: label) }
         }
         guard sound, let target, let d = target.distance else { return [] }
-        // Scale over 8 m regardless of the range setting: you want to hear it from across the room.
-        let p = max(0, min(1, 1 - d / 8))
+        // Scale over the full LiDAR reach regardless of the range setting: you want to hear it from across the room.
+        let p = max(0, min(1, 1 - d / 5))
         return [SoundCue(
             key: "find-\(target.id)",
             earcon: .object(target.category),

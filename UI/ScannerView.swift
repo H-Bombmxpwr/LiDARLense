@@ -50,7 +50,7 @@ struct ScannerView: View {
                 let focused = model.settings.mode == .find || model.settings.mode == .point
                 DetectionOverlay(
                     objects: model.displayedObjects,
-                    range: focused ? max(model.settings.range, 10) : model.settings.range,
+                    range: focused ? 5 : model.settings.range,
                     unit: model.settings.unit,
                     showOutOfRange: focused || model.settings.showOutOfRange
                 )

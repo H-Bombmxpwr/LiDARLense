@@ -51,7 +51,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Distance")
                 } footer: {
-                    Text("Only things closer than the range are announced and sounded. Each mode remembers its own range. LiDAR measures precisely up to about 5 m (16 ft); Explore, Find and Point can reach about 10 m (33 ft) using ARKit's estimates, shown with a ~ and spoken as \"about\". Walk stays within LiDAR range.")
+                    Text("Only things closer than the range are announced and sounded. Each mode remembers its own range. The iPhone LiDAR measures reliably up to about 5 m (16 ft), so that's the maximum.")
                 }
 
                 Section {

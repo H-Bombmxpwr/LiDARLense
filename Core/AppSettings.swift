@@ -8,13 +8,12 @@ enum DistanceUnit: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { self == .meters ? "Meters" : "Feet" }
 
-    /// Preset detection ranges offered in the range picker, stored in meters. Walk stays within what
-    /// LiDAR measures well (~5 m); the other modes reach further using ARKit's estimated surfaces.
+    /// Preset detection ranges offered in the range picker, stored in meters. Capped at ~5 m (16 ft),
+    /// which is what the iPhone LiDAR measures reliably.
     func rangePresets(for mode: ScanMode) -> [Float] {
-        let far = mode != .walk
         switch self {
-        case .meters: return far ? [1, 2, 3, 5, 7, 10] : [1, 1.5, 2, 3, 4, 5]
-        case .feet: return (far ? [3, 7, 10, 16, 23, 33] : [3, 5, 7, 10, 13, 16]).map { $0 / Units.feetPerMeter }
+        case .meters: return [1, 1.5, 2, 3, 4, 5]
+        case .feet: return [3, 5, 7, 10, 13, 16].map { $0 / Units.feetPerMeter }
         }
     }
 }
@@ -64,8 +63,8 @@ enum ScanMode: String, CaseIterable, Identifiable {
         switch self {
         case .walk: return 3
         case .explore: return 5
-        case .find: return 10
-        case .point: return 10
+        case .find: return 5
+        case .point: return 5
         }
     }
 
