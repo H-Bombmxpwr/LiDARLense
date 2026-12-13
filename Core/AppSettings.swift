@@ -78,10 +78,10 @@ enum ScanMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .walk: return "Quiet unless something is in your path. Warns about obstacles and suggests the clearer side. Also mentions people and vehicles."
-        case .explore: return "Names everything it recognizes as it comes into range, with a tone for the nearest object and a tick for obstacles."
-        case .find: return "Pick a kind of object. A beacon plays from its direction and speeds up as you get closer. Everything else stays silent."
-        case .point: return "Aim the crosshair. A tick speeds up as the surface gets closer, like a cane. Tap Describe to hear what you're pointing at."
+        case .walk: return "For getting around. Quiet while your path is clear. Ticks when something is in your way, chimes toward a doorway or opening when you're blocked, and warns about drops and stairs. Shows everything it recognizes but only names people, animals and vehicles."
+        case .explore: return "For learning a space. Names everything it recognizes as it comes into range, plays a tone for the nearest object and a tick for obstacles, and warns about drops."
+        case .find: return "For locating one thing. Pick what to look for; only that is shown. A beacon plays from its direction and speeds up as you get closer. If it's out of view, Describe says where you last passed it."
+        case .point: return "For measuring. Object recognition is off; it's just the crosshair. A tick speeds up as the surface gets closer, like a cane. Describe says how far away it is."
         }
     }
 }
@@ -111,6 +111,10 @@ final class AppSettings {
     var mode: ScanMode { didSet { defaults.set(mode.rawValue, forKey: "mode") } }
     /// Friendly label searched for in Find mode.
     var findTarget: String { didSet { defaults.set(findTarget, forKey: "findTarget") } }
+    /// Walk mode: chime from the direction of a doorway/opening when the path ahead is blocked.
+    var gapChime: Bool { didSet { defaults.set(gapChime, forKey: "gapChime") } }
+    /// Walk & Explore: warn when the floor drops away ahead (stairs, curbs).
+    var dropWarnings: Bool { didSet { defaults.set(dropWarnings, forKey: "dropWarnings") } }
     var soundEnabled: Bool { didSet { defaults.set(soundEnabled, forKey: "soundEnabled") } }
     var soundMode: SoundMode { didSet { defaults.set(soundMode.rawValue, forKey: "soundMode") } }
     var volume: Float { didSet { defaults.set(volume, forKey: "volume") } }
@@ -138,6 +142,8 @@ final class AppSettings {
         range = savedUnit.rangePresets.min(by: { abs($0 - savedRange) < abs($1 - savedRange) }) ?? savedRange
         mode = ScanMode(rawValue: d.string(forKey: "mode") ?? "") ?? .walk
         findTarget = d.string(forKey: "findTarget") ?? "chair"
+        gapChime = bool("gapChime", true)
+        dropWarnings = bool("dropWarnings", true)
         soundEnabled = bool("soundEnabled", true)
         soundMode = SoundMode(rawValue: d.string(forKey: "soundMode") ?? "") ?? .everything
         volume = float("volume", 0.8)

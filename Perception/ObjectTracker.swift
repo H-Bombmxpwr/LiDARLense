@@ -8,6 +8,7 @@ struct FrameDetection {
     var viewRect: CGRect
     var distance: Float?
     var direction: SIMD3<Float>
+    var worldPosition: SIMD3<Float>? = nil
 }
 
 /// Matches detections across frames so each real object keeps a stable ID, a smoothed box and a
@@ -58,6 +59,9 @@ final class ObjectTracker {
                     track.distance = d
                 }
             }
+            if let w = det.worldPosition {
+                track.worldPosition = track.worldPosition.map { simd_mix($0, w, SIMD3(repeating: 0.4)) } ?? w
+            }
             track.lastSeen = time
             track.hits += 1
             tracks[pair.track] = track
@@ -75,7 +79,8 @@ final class ObjectTracker {
                 direction: det.direction,
                 firstSeen: time,
                 lastSeen: time,
-                hits: 1
+                hits: 1,
+                worldPosition: det.worldPosition
             ))
             nextID += 1
         }

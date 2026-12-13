@@ -45,9 +45,9 @@ struct ScannerView: View {
 
     @ViewBuilder
     private var scanningLayer: some View {
-            if model.settings.showBoxes {
+            if model.settings.showBoxes, model.settings.mode != .point {
                 DetectionOverlay(
-                    objects: model.snapshot.objects,
+                    objects: model.displayedObjects,
                     range: model.settings.range,
                     unit: model.settings.unit,
                     showOutOfRange: model.settings.showOutOfRange
@@ -81,8 +81,10 @@ struct ScannerView: View {
                     }
                     StatusBanner(model: model)
                     Spacer()
-                    ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
-                        .padding(.horizontal, 28)
+                    if model.settings.mode == .walk || model.settings.mode == .explore {
+                        ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
+                            .padding(.horizontal, 28)
+                    }
                     ControlPanel(model: model)
                 }
                 .padding(.horizontal, 12)

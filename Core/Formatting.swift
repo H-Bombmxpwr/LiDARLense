@@ -57,6 +57,15 @@ enum Direction {
         }
     }
 
+    /// All the way around you, for things that may be out of view: "ahead", "to your left", "behind you"…
+    static func around(_ azimuth: Float) -> String {
+        switch abs(azimuth) {
+        case ..<0.45: return "ahead"
+        case ..<2.2: return azimuth < 0 ? "to your left" : "to your right"
+        default: return "behind you"
+        }
+    }
+
     static func shortWord(_ azimuth: Float) -> String {
         switch azimuth {
         case ..<(-0.10): return "left"

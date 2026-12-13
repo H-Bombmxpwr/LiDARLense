@@ -35,6 +35,8 @@ struct TrackedObject: Identifiable, Equatable {
     var firstSeen: Double
     var lastSeen: Double
     var hits: Int
+    /// Where it is in ARKit world space (meters), used to remember objects after they leave view.
+    var worldPosition: SIMD3<Float>?
 
     /// Radians, negative = left.
     var azimuth: Float { atan2(direction.x, -direction.z) }
@@ -56,7 +58,85 @@ struct PerceptionSnapshot {
     var nearestObstacle: Obstacle?
     /// Distance to whatever is at the exact center of the screen.
     var centerDistance: Float?
+    /// Finer free-space profile for finding gaps: nearest obstacle per column, left → right, over the
+    /// same field of view as `sectors` (nil = open as far as we look).
+    var columns: [Float?] = []
+    /// Horizontal distance to where the floor drops away (stairs down, curb, ledge) in your path.
+    var drop: Float?
+    /// World → listener transform for this frame, to say where remembered objects are relative to you.
+    var worldToListener: simd_float4x4 = matrix_identity_float4x4
     var timestamp: Double = 0
+
+    static let columnCount = 15
+    /// Half the horizontal field of view the sectors and columns cover, in radians.
+    static let halfFOV: Float = 0.45
+
+    /// Walk mode: when the path straight ahead is blocked, the azimuth of the nearest-to-center opening
+    /// wide enough to walk through (≈ 0.6 m), or nil if there's none or the path isn't blocked.
+    func opening(range: Float) -> Float? {
+        let n = columns.count
+        guard n >= 5 else { return nil }
+        let mid = n / 2
+        // "Blocked" = the middle three columns all have something within the closer 60% of range.
+        let center = columns[(mid - 1)...(mid + 1)].map { $0 ?? .infinity }
+        guard let blocked = center.max(), blocked < range * 0.6 else { return nil }
+
+        let colWidth = 2 * Self.halfFOV / Float(n)
+        func isOpen(_ d: Float?) -> Bool { (d ?? .infinity) > blocked + 0.6 }
+        var best: (azimuth: Float, offCenter: Float)?
+        var i = 0
+        while i < n {
+            guard isOpen(columns[i]) else { i += 1; continue }
+            var j = i
+            while j + 1 < n, isOpen(columns[j + 1]) { j += 1 }
+            let angle = Float(j - i + 1) * colWidth
+            let touchesEdge = i == 0 || j == n - 1 // may continue beyond what the camera sees
+            if angle * blocked >= 0.6 || (touchesEdge && angle * blocked >= 0.35) {
+                let az = -Self.halfFOV + (Float(i + j + 1) / 2) * colWidth
+                if abs(az) < (best?.offCenter ?? .infinity) { best = (az, abs(az)) }
+            }
+            i = j + 1
+        }
+        return best?.azimuth
+    }
+}
+
+/// Where the app last saw each object this session, in world space. Cleared when scanning stops,
+/// because ARKit's world origin resets every time a session starts.
+final class ObjectMemory {
+    struct Item {
+        var label: String
+        var position: SIMD3<Float>
+        var lastSeen: Double
+    }
+
+    private(set) var items: [Item] = []
+
+    func reset() { items.removeAll() }
+
+    func record(_ objects: [TrackedObject], at time: Double) {
+        for object in objects {
+            guard let p = object.worldPosition else { continue }
+            if let i = items.firstIndex(where: { $0.label == object.label && simd_distance($0.position, p) < 0.8 }) {
+                items[i].position = simd_mix(items[i].position, p, SIMD3(repeating: 0.3))
+                items[i].lastSeen = time
+            } else {
+                items.append(Item(label: object.label, position: p, lastSeen: time))
+            }
+        }
+        if items.count > 300 { items.removeFirst(items.count - 300) }
+    }
+
+    /// The nearest remembered instance of a label, relative to the listener now.
+    func locate(_ label: String, worldToListener: simd_float4x4) -> (distance: Float, azimuth: Float, lastSeen: Double)? {
+        items.filter { $0.label == label }
+            .map { item -> (Float, Float, Double) in
+                let p = worldToListener * SIMD4(item.position, 1)
+                return ((p.x * p.x + p.z * p.z).squareRoot(), atan2(p.x, -p.z), item.lastSeen)
+            }
+            .min { $0.0 < $1.0 }
+            .map { (distance: $0.0, azimuth: $0.1, lastSeen: $0.2) }
+    }
 }
 
 enum TrackingStatus: Equatable {

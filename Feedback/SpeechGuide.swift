@@ -14,6 +14,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     private var lastWarning: TimeInterval = 0
     private var lastAnnouncement: TimeInterval = 0
     private var lastDetour: TimeInterval = 0
+    private var lastDrop: TimeInterval = 0
     /// Find mode: whether the target is currently in view, and whether "within reach" was said.
     private var targetVisible = false
     private var targetReached = false
@@ -95,7 +96,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     /// Find mode: announces when the target comes into view, when it's within reach, and when it's lost.
-    func updateFind(target: TrackedObject?, label: String) {
+    func updateFind(target: TrackedObject?, label: String, memoryHint: () -> String?) {
         let now = CACurrentMediaTime()
         guard let target, let d = target.distance else {
             if targetVisible {
@@ -104,7 +105,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
                         targetVisible = false
                         targetReached = false
                         targetLostAt = nil
-                        speak("Lost the \(label).", interrupt: false)
+                        speak(["Lost the \(label).", memoryHint()].compactMap { $0 }.joined(separator: " "), interrupt: false)
                     }
                 } else {
                     targetLostAt = now
@@ -125,23 +126,30 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     /// Find mode Describe: where the target is, or that it isn't in view.
-    func describeTarget(_ target: TrackedObject?, label: String) {
+    func describeTarget(_ target: TrackedObject?, label: String, memoryHint: String?) {
         if let target, let d = target.distance {
             speak("\(label.capitalized), \(Units.spoken(d, unit)), \(Direction.word(target.azimuth)).", interrupt: true)
+        } else if let memoryHint {
+            speak("No \(label) in view. \(memoryHint)", interrupt: true)
         } else {
-            speak("No \(label) in view. Turn slowly.", interrupt: true)
+            speak("No \(label) seen yet. Turn slowly.", interrupt: true)
         }
     }
 
-    /// Point mode Describe: what's under the crosshair.
-    func describePoint(object: TrackedObject?, centerDistance: Float?) {
-        switch (object, centerDistance) {
-        case let (object?, d):
-            let distance = (object.distance ?? d).map { ", \(Units.spoken($0, unit))" } ?? ""
-            speak("\(object.label.capitalized)\(distance).", interrupt: true)
-        case let (nil, d?):
-            speak("Surface, \(Units.spoken(d, unit)).", interrupt: true)
-        case (nil, nil):
+    /// Walk/Explore: the floor drops away ahead. Throttled; interrupts anything else.
+    func warnDrop(distance: Float) {
+        let now = CACurrentMediaTime()
+        guard now - lastDrop > 6 else { return }
+        lastDrop = now
+        lastWarning = now
+        speak("Drop ahead, \(Units.spoken(distance, unit)).", interrupt: true)
+    }
+
+    /// Point mode Describe: how far the crosshair is.
+    func describePoint(centerDistance: Float?) {
+        if let d = centerDistance {
+            speak("\(Units.spoken(d, unit)).", interrupt: true)
+        } else {
             speak("Nothing measured. Try pointing at something closer.", interrupt: true)
         }
     }

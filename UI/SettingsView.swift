@@ -10,10 +10,35 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Mode", selection: Binding(get: { settings.mode }, set: model.setMode)) {
-                        ForEach(ScanMode.allCases) { mode in
-                            Label(mode.title, systemImage: mode.icon).tag(mode)
+                    ForEach(ScanMode.allCases) { mode in
+                        Button {
+                            model.setMode(mode)
+                        } label: {
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: mode.icon)
+                                    .font(.title3)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 28)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(mode.title).font(.headline)
+                                    Text(mode.detail)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                if settings.mode == mode {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.bold))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(settings.mode == mode ? [.isButton, .isSelected] : .isButton)
                     }
                     if settings.mode == .find {
                         Picker("Looking for", selection: Binding(get: { settings.findTarget }, set: model.setFindTarget)) {
@@ -23,7 +48,20 @@ struct SettingsView: View {
                 } header: {
                     Text("Mode")
                 } footer: {
-                    Text(settings.mode.detail)
+                    Text("You can also switch modes from the button at the top left of the camera screen.")
+                }
+
+                Section {
+                    Toggle(isOn: $settings.gapChime) {
+                        Label("Doorway chime", systemImage: "door.left.hand.open")
+                    }
+                    Toggle(isOn: $settings.dropWarnings) {
+                        Label("Drop and stair warnings", systemImage: "stairs")
+                    }
+                } header: {
+                    Text("Guidance")
+                } footer: {
+                    Text("Doorway chime (Walk): when something blocks your path, a soft chime plays from the direction of the nearest opening wide enough to walk through. Drop warnings (Walk and Explore): an alarm and \"Drop ahead\" when the floor falls away, such as stairs down or a curb. Drops are only seen when the floor ahead is in view, so tilt the phone down a little if you want this.")
                 }
 
                 Section {
@@ -150,6 +188,8 @@ struct SettingsView: View {
         [
             ("Obstacle, far", "dot.radiowaves.forward", .obstacle(level: 0)),
             ("Obstacle, very close", "exclamationmark.octagon", .obstacle(level: 3)),
+            ("Doorway / opening this way", "door.left.hand.open", .gap),
+            ("Drop or stairs ahead", "stairs", .drop),
             ("Person", "figure.stand", .object(.person)),
             ("Chair, couch, bed", "chair.lounge", .object(.seating)),
             ("Table", "table.furniture", .object(.table)),

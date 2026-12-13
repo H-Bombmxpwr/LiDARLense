@@ -6,16 +6,38 @@ enum Earcon: Hashable {
     /// 0 = far … 3 = very close
     case obstacle(level: Int)
     case object(ObjectCategory)
+    /// Walk mode: "the way through is over here". Soft, airy, clearly not a warning.
+    case gap
+    /// The floor drops away ahead (stairs down, curb, ledge). Falling two-tone alarm.
+    case drop
 
     static let sampleRate: Double = 44_100
     static let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
 
     static var all: [Earcon] {
-        (0...3).map { .obstacle(level: $0) } + ObjectCategory.allCases.map { .object($0) }
+        (0...3).map { .obstacle(level: $0) } + ObjectCategory.allCases.map { .object($0) } + [.gap, .drop]
     }
 
     func makeBuffer() -> AVAudioPCMBuffer? {
         switch self {
+        case .gap:
+            // Two soft sine partials a fifth apart, gentle attack: a "this way" chime.
+            return Self.synthesize(duration: 0.35) { t in
+                let env = min(1, t / 0.03) * exp(-t * 9)
+                return 0.8 * env * (sin(2 * .pi * 1_047 * t) + 0.6 * sin(2 * .pi * 1_568 * t))
+            }
+
+        case .drop:
+            // Falling two-note square-ish alarm: high then low, unmistakable.
+            return Self.synthesize(duration: 0.36) { t in
+                let f: Double = t < 0.16 ? 880 : 440
+                let local = t < 0.16 ? t : t - 0.18
+                guard local >= 0 else { return 0 }
+                let env = min(1, local / 0.005) * exp(-local * 10)
+                let w = 2 * .pi * f * local
+                return env * (sin(w) + 0.33 * sin(3 * w) + 0.2 * sin(5 * w))
+            }
+
         case .obstacle(let level):
             let pitches: [Double] = [520, 700, 940, 1250]
             return Self.synthesize(duration: 0.07) { t in

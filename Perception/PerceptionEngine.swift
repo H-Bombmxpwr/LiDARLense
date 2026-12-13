@@ -4,6 +4,8 @@ import Vision
 struct PerceptionConfig {
     var range: Float = 3
     var minConfidence: Float = 0.45
+    /// Run the object recognizer. Off in Point mode, which only needs depth.
+    var detectObjects = true
     /// Size of the on-screen camera view, needed to map image coordinates to the screen.
     var viewportSize = CGSize(width: 390, height: 844)
 }
@@ -167,9 +169,10 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
 
         var snapshot = PerceptionSnapshot()
         snapshot.timestamp = frame.timestamp
+        snapshot.worldToListener = frame.camera.viewMatrix(for: .portrait)
 
         // 1. Recognize objects (no depth needed yet).
-        let observations: [VNRecognizedObjectObservation] = detector?.detect(in: frame.capturedImage) ?? []
+        let observations: [VNRecognizedObjectObservation] = cfg.detectObjects ? (detector?.detect(in: frame.capturedImage) ?? []) : []
         var candidates: [(label: String, confidence: Float, raw: CGRect)] = []
         for observation in observations {
             guard let top = observation.labels.first, top.confidence >= cfg.minConfidence else { continue }
@@ -178,13 +181,16 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
 
         // 2. Measure everything against the LiDAR depth map.
         var detections: [FrameDetection] = []
-        let floorY = floorHeight(in: frame, cameraY: geometry.cameraPosition.y)
+        let floor = floorHeight(in: frame, cameraY: geometry.cameraPosition.y)
+        let floorY = floor.y
 
         let measured: Void? = depthData.flatMap { data in
             DepthSampler.with(data) { sampler in
-                let scan = scanObstacles(sampler, geometry: geometry, floorY: floorY, range: cfg.range)
+                let scan = scanObstacles(sampler, geometry: geometry, floorY: floorY, floorIsReal: floor.detected, range: cfg.range)
                 snapshot.sectors = scan.sectors
+                snapshot.columns = scan.columns
                 snapshot.nearestObstacle = scan.nearest
+                snapshot.drop = scan.drop
 
                 if let z = sampler.robustDepth(in: CGRect(x: 0.47, y: 0.47, width: 0.06, height: 0.06), percentile: 0.5) {
                     snapshot.centerDistance = simd_length(geometry.cameraPoint(rawX: 0.5, rawY: 0.5, depth: z))
@@ -194,15 +200,14 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
                     let cx = Float(c.raw.midX), cy = Float(c.raw.midY)
                     // Sample the middle of the box, where the object (not the background) usually is.
                     let inner = c.raw.insetBy(dx: c.raw.width * 0.25, dy: c.raw.height * 0.25)
-                    let distance = sampler.robustDepth(in: inner).map {
-                        simd_length(geometry.cameraPoint(rawX: cx, rawY: cy, depth: $0))
-                    }
+                    let point = sampler.robustDepth(in: inner).map { geometry.cameraPoint(rawX: cx, rawY: cy, depth: $0) }
                     detections.append(FrameDetection(
                         label: c.label,
                         confidence: c.confidence,
                         viewRect: c.raw.applying(display),
-                        distance: distance,
-                        direction: geometry.listenerDirection(rawX: cx, rawY: cy)
+                        distance: point.map(simd_length),
+                        direction: geometry.listenerDirection(rawX: cx, rawY: cy),
+                        worldPosition: point.map(geometry.world)
                     ))
                 }
             }
@@ -213,12 +218,14 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
             snapshot.centerDistance = raycastDistance(frame, rawX: 0.5, rawY: 0.5, geometry: geometry)
             for c in candidates {
                 let cx = Float(c.raw.midX), cy = Float(c.raw.midY)
+                let hit = raycastPoint(frame, rawX: cx, rawY: cy)
                 detections.append(FrameDetection(
                     label: c.label,
                     confidence: c.confidence,
                     viewRect: c.raw.applying(display),
-                    distance: raycastDistance(frame, rawX: cx, rawY: cy, geometry: geometry),
-                    direction: geometry.listenerDirection(rawX: cx, rawY: cy)
+                    distance: hit.map { simd_distance($0, geometry.cameraPosition) },
+                    direction: geometry.listenerDirection(rawX: cx, rawY: cy),
+                    worldPosition: hit
                 ))
             }
         }
@@ -228,17 +235,22 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         return snapshot
     }
 
-    /// Finds the nearest surface per horizontal sector that is tall enough to trip over or walk into
-    /// (above the floor, below head height).
+    /// One pass over the depth map that finds:
+    /// - the nearest surface per sector/column that is tall enough to trip over or walk into
+    ///   (above the floor, below head height), for the obstacle tick, the on-screen bar and gap finding;
+    /// - where the floor drops away in a strip straight ahead (stairs down, curbs, ledges).
     private func scanObstacles(
         _ sampler: DepthSampler,
         geometry g: CameraGeometry,
         floorY: Float,
+        floorIsReal: Bool,
         range: Float
-    ) -> (sectors: [Float?], nearest: Obstacle?) {
+    ) -> (sectors: [Float?], columns: [Float?], nearest: Obstacle?, drop: Float?) {
         let sectorCount = PerceptionSnapshot.sectorCount
-        let halfFOV: Float = 0.45 // radians; roughly the camera's horizontal half-FOV in portrait
+        let columnCount = PerceptionSnapshot.columnCount
+        let halfFOV = PerceptionSnapshot.halfFOV
         var buckets = Array(repeating: [(distance: Float, point: SIMD3<Float>)](), count: sectorCount)
+        var columnHits = Array(repeating: [Float](), count: columnCount)
 
         let minHeight = floorY + 0.12
         let maxHeight = g.cameraPosition.y + 0.6
@@ -246,23 +258,49 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         let scaleY = g.imageHeight / Float(sampler.height)
         let step = 3
 
+        // Drop scan: a 70 cm-wide strip along the direction the camera faces, flattened to the floor,
+        // split into 20 cm bins from 0.4 m to 3 m.
+        let forward3 = -SIMD3(g.cameraToWorld.columns.2.x, 0, g.cameraToWorld.columns.2.z)
+        let flatLength = simd_length(forward3)
+        let heading = flatLength > 0.2 ? forward3 / flatLength : nil // nil when pointing at the floor/ceiling
+        let right = heading.map { SIMD3(-$0.z, 0, $0.x) }
+        let binSize: Float = 0.2, binStart: Float = 0.4, binCount = 13
+        var floorBins = Array(repeating: 0, count: binCount)
+        var belowBins = Array(repeating: 0, count: binCount)
+        let scanDepth = max(range + 1, 3.5)
+
         for y in stride(from: 0, to: sampler.height, by: step) {
             let ny = -((Float(y) + 0.5) * scaleY - g.cy) / g.fy
             for x in stride(from: 0, to: sampler.width, by: step) {
-                guard let d = sampler.depth(x: x, y: y), d < range + 1 else { continue }
+                guard let d = sampler.depth(x: x, y: y), d < scanDepth else { continue }
                 let nx = ((Float(x) + 0.5) * scaleX - g.cx) / g.fx
                 let cameraPoint = SIMD4<Float>(nx * d, ny * d, -d, 1)
+                let world = g.cameraToWorld * cameraPoint
 
-                let worldY = (g.cameraToWorld * cameraPoint).y
-                guard worldY > minHeight, worldY < maxHeight else { continue }
+                if floorIsReal, let heading, let right {
+                    let rel = SIMD3(world.x, world.y, world.z) - g.cameraPosition
+                    let fwd = simd_dot(rel, heading)
+                    if abs(simd_dot(rel, right)) < 0.35, fwd >= binStart {
+                        let bin = Int((fwd - binStart) / binSize)
+                        if bin < binCount {
+                            if abs(world.y - floorY) < 0.07 { floorBins[bin] += 1 }
+                            else if world.y < floorY - 0.15 { belowBins[bin] += 1 }
+                        }
+                    }
+                }
 
+                guard d < range + 1, world.y > minHeight, world.y < maxHeight else { continue }
                 let p = g.cameraToListener * cameraPoint
                 guard p.z < 0 else { continue }
                 let horizontal = (p.x * p.x + p.z * p.z).squareRoot()
-                guard horizontal > 0.15, horizontal <= range else { continue }
+                guard horizontal > 0.15, horizontal <= range + 1 else { continue }
 
                 let azimuth = atan2(p.x, -p.z)
-                let index = min(sectorCount - 1, max(0, Int((azimuth + halfFOV) / (2 * halfFOV) * Float(sectorCount))))
+                let unit = (azimuth + halfFOV) / (2 * halfFOV)
+                let column = min(columnCount - 1, max(0, Int(unit * Float(columnCount))))
+                columnHits[column].append(horizontal)
+                guard horizontal <= range else { continue }
+                let index = min(sectorCount - 1, max(0, Int(unit * Float(sectorCount))))
                 buckets[index].append((horizontal, SIMD3(p.x, p.y, p.z)))
             }
         }
@@ -281,12 +319,31 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
                 nearest = Obstacle(distance: pick.distance, direction: simd_normalize(pick.point))
             }
         }
-        return (sectors, nearest)
+
+        let columns: [Float?] = columnHits.map { hits in
+            guard hits.count >= 3 else { return nil }
+            let sorted = hits.sorted()
+            return sorted[min(sorted.count - 1, max(1, sorted.count / 30))]
+        }
+
+        // A drop: walking outward, we've been seeing floor, then a bin is mostly below the floor.
+        var drop: Float?
+        var floorSoFar = 0
+        for bin in 0..<binCount {
+            if belowBins[bin] >= 6, belowBins[bin] > floorBins[bin] * 2, floorSoFar >= 8 {
+                drop = binStart + Float(bin) * binSize
+                break
+            }
+            floorSoFar += floorBins[bin]
+        }
+
+        return (sectors, columns, nearest, drop)
     }
 
     /// Height of the floor in world space: a plane ARKit classified as floor, else the lowest
     /// horizontal plane well below the phone, else a typical hand-held height guess.
-    private func floorHeight(in frame: ARFrame, cameraY: Float) -> Float {
+    /// `detected` is false when it's only a guess, in which case drop detection is skipped.
+    private func floorHeight(in frame: ARFrame, cameraY: Float) -> (y: Float, detected: Bool) {
         var classified: Float?
         var lowest: Float?
         for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .horizontal {
@@ -295,13 +352,18 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
             if plane.classification == .floor { classified = min(classified ?? y, y) }
             if y < cameraY - 0.9 { lowest = min(lowest ?? y, y) }
         }
-        return classified ?? lowest ?? (cameraY - 1.25)
+        if let y = classified ?? lowest { return (y, true) }
+        return (cameraY - 1.25, false)
     }
 
     private func raycastDistance(_ frame: ARFrame, rawX: Float, rawY: Float, geometry: CameraGeometry) -> Float? {
+        raycastPoint(frame, rawX: rawX, rawY: rawY).map { simd_distance($0, geometry.cameraPosition) }
+    }
+
+    private func raycastPoint(_ frame: ARFrame, rawX: Float, rawY: Float) -> SIMD3<Float>? {
         let query = frame.raycastQuery(from: CGPoint(x: CGFloat(rawX), y: CGFloat(rawY)), allowing: .estimatedPlane, alignment: .any)
         guard let hit = session.raycast(query).first else { return nil }
         let p = hit.worldTransform.columns.3
-        return simd_distance(SIMD3(p.x, p.y, p.z), geometry.cameraPosition)
+        return SIMD3(p.x, p.y, p.z)
     }
 }

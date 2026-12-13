@@ -29,6 +29,9 @@ final class ScannerModel {
     @ObservationIgnored private var obstacleStreak = 0
     @ObservationIgnored private var resumeWhenActive = false
     @ObservationIgnored private var torchBeforePause = false
+    @ObservationIgnored private let memory = ObjectMemory()
+    @ObservationIgnored private var dropStreak = 0
+    @ObservationIgnored private var openingStreak = 0
 
     init() {
         engine.onSnapshot = { [weak self] in self?.handle($0) }
@@ -61,12 +64,22 @@ final class ScannerModel {
         snapshot.objects.first { $0.label == settings.findTarget && $0.distance != nil }
     }
 
-    /// Point mode: the recognized object under the crosshair, if any (smallest box wins).
-    var pointedObject: TrackedObject? {
-        let center = CGPoint(x: 0.5, y: 0.5)
-        return snapshot.objects
-            .filter { $0.viewRect.contains(center) }
-            .min { $0.viewRect.width * $0.viewRect.height < $1.viewRect.width * $1.viewRect.height }
+    /// Boxes drawn on screen: everything in Walk/Explore, only the target in Find, nothing in Point.
+    var displayedObjects: [TrackedObject] {
+        switch settings.mode {
+        case .walk, .explore: return snapshot.objects
+        case .find: return snapshot.objects.filter { $0.label == settings.findTarget }
+        case .point: return []
+        }
+    }
+
+    /// Find mode: "The chair was behind you, about 3 meters." from this session's memory.
+    func memoryHint(for label: String) -> String? {
+        guard let seen = memory.locate(label, worldToListener: snapshot.worldToListener) else { return nil }
+        var line = "The \(label) was \(Direction.around(seen.azimuth)), about \(Units.spoken(seen.distance, settings.unit))"
+        let ago = snapshot.timestamp - seen.lastSeen
+        if ago > 90 { line += ", \(Int((ago / 60).rounded())) minutes ago" }
+        return line + "."
     }
 
     /// What the big readout at the bottom shows, depending on the mode.
@@ -81,13 +94,16 @@ final class ScannerModel {
         case .find:
             let label = settings.findTarget
             guard let t = findTarget, let d = t.distance else {
-                return Readout(title: "Looking for \(label)", detail: "Turn slowly to scan the room", distance: nil, azimuth: nil, icon: "binoculars.fill")
+                let seen = memory.locate(label, worldToListener: snapshot.worldToListener)
+                let detail = seen.map { "Last seen \(Direction.around($0.azimuth)), \(Units.display($0.distance, unit))" } ?? "Turn slowly to scan the room"
+                return Readout(title: "Looking for \(label)", detail: detail, distance: nil, azimuth: nil, icon: "binoculars.fill")
             }
             return Readout(title: label.capitalized, detail: "\(Units.display(d, unit)) · \(Direction.word(t.azimuth))", distance: d, azimuth: t.azimuth, icon: "arrow.up")
         case .point:
-            let d = pointedObject?.distance ?? snapshot.centerDistance
-            let title = pointedObject.map { $0.label.capitalized } ?? (d == nil ? "Nothing measured" : "Surface")
-            return Readout(title: title, detail: d.map { Units.display($0, unit) } ?? "Aim at something closer", distance: d, azimuth: d == nil ? nil : 0, icon: "scope")
+            let d = snapshot.centerDistance
+            return Readout(title: d.map { Units.display($0, unit) } ?? "Nothing measured",
+                           detail: d == nil ? "Aim at something closer" : "At the crosshair",
+                           distance: d, azimuth: nil, icon: "scope")
         }
     }
 
@@ -114,6 +130,7 @@ final class ScannerModel {
         haptics.stop()
         speech.stop()
         speech.reset()
+        memory.reset() // ARKit's world origin resets on the next start, so old positions would be wrong
         snapshot = PerceptionSnapshot()
         tracking = .starting
         if torchOn { torchOn = false }
@@ -165,10 +182,15 @@ final class ScannerModel {
     private func modeChanged() {
         speech.reset()
         obstacleStreak = 0
+        openingStreak = 0
+        pushConfig()
         soundscape.update(cues: [], volume: settings.volume, ducked: false, directionBoost: settings.directionBoost, headphones: route.isHeadphones)
         guard isRunning, settings.speechEnabled, !settings.muted else { return }
         var line = "\(settings.mode.title) mode."
-        if settings.mode == .find { line = "Finding \(settings.findTarget)." }
+        if settings.mode == .find {
+            line = "Finding \(settings.findTarget)."
+            if findTarget == nil, let hint = memoryHint(for: settings.findTarget) { line += " " + hint }
+        }
         speech.speak(line, interrupt: true)
     }
 
@@ -222,9 +244,9 @@ final class ScannerModel {
             speech.describe(objects: snapshot.objects, centerDistance: snapshot.centerDistance,
                             obstacle: snapshot.nearestObstacle, range: settings.range)
         case .find:
-            speech.describeTarget(findTarget, label: settings.findTarget)
+            speech.describeTarget(findTarget, label: settings.findTarget, memoryHint: memoryHint(for: settings.findTarget))
         case .point:
-            speech.describePoint(object: pointedObject, centerDistance: snapshot.centerDistance)
+            speech.describePoint(centerDistance: snapshot.centerDistance)
         }
     }
 
@@ -249,7 +271,8 @@ final class ScannerModel {
     // MARK: - Snapshot handling
 
     private func pushConfig() {
-        engine.config = PerceptionConfig(range: settings.range, minConfidence: settings.minConfidence, viewportSize: viewportSize)
+        engine.config = PerceptionConfig(range: settings.range, minConfidence: settings.minConfidence,
+                                         detectObjects: settings.mode != .point, viewportSize: viewportSize)
     }
 
     private func handleTracking(_ status: TrackingStatus) {
@@ -272,18 +295,24 @@ final class ScannerModel {
         // Debounce: ignore obstacles that flicker in for a single update (LiDAR noise, the floor).
         obstacleStreak = rawObstacle == nil ? 0 : obstacleStreak + 1
         let obstacle = obstacleStreak >= 3 ? rawObstacle : nil
+        memory.record(snapshot.objects, at: snapshot.timestamp)
+        dropStreak = snapshot.drop == nil ? 0 : dropStreak + 1
 
         speech.unit = settings.unit
         speech.rate = settings.speechRate
         let speak = settings.speechEnabled && !settings.muted
         let sound = settings.soundEnabled && !settings.muted
 
-        let cues: [SoundCue]
+        var cues: [SoundCue]
         switch settings.mode {
         case .walk: cues = handleWalk(obstacle: obstacle, speak: speak, sound: sound)
         case .explore: cues = handleExplore(obstacle: obstacle, speak: speak, sound: sound)
         case .find: cues = handleFind(speak: speak, sound: sound)
         case .point: cues = handlePoint(sound: sound)
+        }
+        if let drop = dropCue(speak: speak, sound: sound) {
+            // A drop is the most important thing; let it play on its own.
+            cues = [drop]
         }
         soundscape.update(cues: cues, volume: settings.volume, ducked: speech.isSpeaking,
                           directionBoost: settings.directionBoost, headphones: route.isHeadphones)
@@ -300,13 +329,22 @@ final class ScannerModel {
         if speak {
             let movers = objectsInRange.filter { [.person, .animal, .vehicle].contains($0.category) }
             speech.update(objects: movers, obstacle: obstacle, range: range, announceNew: settings.announceNewObjects)
-            speech.suggestDetour(sectors: snapshot.sectors, range: range)
+            if !settings.gapChime { speech.suggestDetour(sectors: snapshot.sectors, range: range) }
         }
+        let opening = obstacle == nil ? nil : snapshot.opening(range: range)
+        openingStreak = opening == nil ? 0 : openingStreak + 1
         guard sound, let obstacle else { return [] }
         // Ignore the far half of the range: only speak up once something is worth reacting to.
         let p = proximity(obstacle.distance, range)
         guard p > 0.4 else { return [] }
-        return [obstacleCue(obstacle, p)]
+        var cues = [obstacleCue(obstacle, p)]
+        // Blocked ahead: chime from the way through, until you're facing it.
+        if settings.gapChime, openingStreak >= 3, let az = opening, abs(az) > 0.1 {
+            cues.append(SoundCue(key: "gap", earcon: .gap,
+                                 direction: SIMD3(sin(az), 0, -cos(az)),
+                                 proximity: 0.7, interval: 1.0))
+        }
+        return cues
     }
 
     /// Explore: the original "tell me everything" behavior.
@@ -344,7 +382,10 @@ final class ScannerModel {
     /// Find: one homing beacon for the chosen kind of object, at any distance. Nothing else.
     private func handleFind(speak: Bool, sound: Bool) -> [SoundCue] {
         let target = findTarget
-        if speak { speech.updateFind(target: target, label: settings.findTarget) }
+        if speak {
+            let label = settings.findTarget
+            speech.updateFind(target: target, label: label) { [weak self] in self?.memoryHint(for: label) }
+        }
         guard sound, let target, let d = target.distance else { return [] }
         // Scale over 5 m regardless of the range setting: you want to hear it from across the room.
         let p = max(0, min(1, 1 - d / 5))
@@ -368,6 +409,17 @@ final class ScannerModel {
             proximity: 0.4 + 0.6 * p,
             interval: 0.8 - 0.65 * Double(p)
         )]
+    }
+
+    /// Walk & Explore: a falling alarm plus "Drop ahead" when the floor falls away in your path.
+    private func dropCue(speak: Bool, sound: Bool) -> SoundCue? {
+        guard settings.dropWarnings, settings.mode == .walk || settings.mode == .explore,
+              dropStreak >= 3, let d = snapshot.drop, d <= 2.5 else { return nil }
+        if speak { speech.warnDrop(distance: d) }
+        guard sound else { return nil }
+        let p = max(0, min(1, 1 - d / 2.5))
+        return SoundCue(key: "drop", earcon: .drop, direction: SIMD3(0, -0.3, -1),
+                        proximity: 0.7 + 0.3 * p, interval: 1.4 - 0.8 * Double(p))
     }
 
     private func obstacleCue(_ obstacle: Obstacle, _ p: Float) -> SoundCue {
