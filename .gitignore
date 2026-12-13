@@ -61,3 +61,7 @@ venv.bak/
 # Ignore test files
 test.py
 test.jpg
+
+# Local-only folders (not part of the app)
+backup-before-revamp/
+extra/
