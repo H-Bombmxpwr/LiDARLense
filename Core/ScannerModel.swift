@@ -64,13 +64,27 @@ final class ScannerModel {
         snapshot.objects.first { $0.label == settings.findTarget && $0.distance != nil }
     }
 
-    /// Boxes drawn on screen: everything in Walk/Explore, only the target in Find, nothing in Point.
+    private var detectionScope: DetectionScope {
+        switch settings.mode {
+        case .walk, .explore: return .everything
+        case .find: return .only(settings.findTarget)
+        case .point: return .crosshair
+        }
+    }
+
+    /// Boxes drawn on screen. The engine already limits what's detected per mode; the label check
+    /// just hides leftovers for a moment after switching modes or targets.
     var displayedObjects: [TrackedObject] {
         switch settings.mode {
         case .walk, .explore: return snapshot.objects
         case .find: return snapshot.objects.filter { $0.label == settings.findTarget }
-        case .point: return []
+        case .point: return pointedObject.map { [$0] } ?? []
         }
+    }
+
+    /// Point mode: the recognized object under the crosshair, if any.
+    var pointedObject: TrackedObject? {
+        snapshot.objects.first { $0.viewRect.contains(CGPoint(x: 0.5, y: 0.5)) }
     }
 
     /// Find mode: "The chair was behind you, about 3 meters." from this session's memory.
@@ -100,9 +114,10 @@ final class ScannerModel {
             }
             return Readout(title: label.capitalized, detail: "\(Units.display(d, unit)) · \(Direction.word(t.azimuth))", distance: d, azimuth: t.azimuth, icon: "arrow.up")
         case .point:
-            let d = snapshot.centerDistance
-            return Readout(title: d.map { Units.display($0, unit) } ?? "Nothing measured",
-                           detail: d == nil ? "Aim at something closer" : "At the crosshair",
+            let d = pointedObject?.distance ?? snapshot.centerDistance
+            let name = pointedObject?.label.capitalized
+            return Readout(title: name ?? d.map { Units.display($0, unit) } ?? "Nothing measured",
+                           detail: d == nil ? "Aim at something closer" : (name == nil ? "At the crosshair" : Units.display(d!, unit)),
                            distance: d, azimuth: nil, icon: "scope")
         }
     }
@@ -246,7 +261,7 @@ final class ScannerModel {
         case .find:
             speech.describeTarget(findTarget, label: settings.findTarget, memoryHint: memoryHint(for: settings.findTarget))
         case .point:
-            speech.describePoint(centerDistance: snapshot.centerDistance)
+            speech.describePoint(name: pointedObject?.label, distance: pointedObject?.distance ?? snapshot.centerDistance)
         }
     }
 
@@ -272,7 +287,7 @@ final class ScannerModel {
 
     private func pushConfig() {
         engine.config = PerceptionConfig(range: settings.range, minConfidence: settings.minConfidence,
-                                         detectObjects: settings.mode != .point, viewportSize: viewportSize)
+                                         detection: detectionScope, viewportSize: viewportSize)
     }
 
     private func handleTracking(_ status: TrackingStatus) {
@@ -387,8 +402,8 @@ final class ScannerModel {
             speech.updateFind(target: target, label: label) { [weak self] in self?.memoryHint(for: label) }
         }
         guard sound, let target, let d = target.distance else { return [] }
-        // Scale over 5 m regardless of the range setting: you want to hear it from across the room.
-        let p = max(0, min(1, 1 - d / 5))
+        // Scale over 8 m regardless of the range setting: you want to hear it from across the room.
+        let p = max(0, min(1, 1 - d / 8))
         return [SoundCue(
             key: "find-\(target.id)",
             earcon: .object(target.category),

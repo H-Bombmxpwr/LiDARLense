@@ -30,15 +30,34 @@ final class ObjectDetector {
     }
 
     /// Runs detection synchronously on a portrait-held phone's camera image.
-    func detect(in pixelBuffer: CVPixelBuffer) -> [VNRecognizedObjectObservation] {
+    ///
+    /// `regionOfInterest` (upright, normalized, lower-left origin) makes the model look only at that
+    /// part of the image. Returned boxes are converted back to full-image coordinates.
+    func detect(in pixelBuffer: CVPixelBuffer, regionOfInterest roi: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> [Detection] {
+        request.regionOfInterest = roi
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
         do {
             try handler.perform([request])
         } catch {
             return []
         }
-        return request.results as? [VNRecognizedObjectObservation] ?? []
+        let results = request.results as? [VNRecognizedObjectObservation] ?? []
+        return results.compactMap { obs in
+            guard let top = obs.labels.first else { return nil }
+            // Vision reports boxes relative to the region of interest.
+            let b = obs.boundingBox
+            let full = CGRect(x: roi.minX + b.minX * roi.width, y: roi.minY + b.minY * roi.height,
+                              width: b.width * roi.width, height: b.height * roi.height)
+            return Detection(label: top.identifier, confidence: top.confidence, visionBox: full)
+        }
     }
+}
+
+/// One raw model detection. `visionBox` is upright, normalized, lower-left origin (Vision's convention).
+struct Detection {
+    var label: String
+    var confidence: Float
+    var visionBox: CGRect
 }
 
 enum ObjectDetectorError: Error {

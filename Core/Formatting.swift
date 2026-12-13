@@ -3,8 +3,14 @@ import Foundation
 enum Units {
     static let feetPerMeter: Float = 3.28084
 
-    /// Compact on-screen distance, e.g. "1.2 m" or "4.5 ft".
+    /// Past this, distances come from ARKit estimates rather than LiDAR, so they're shown as approximate.
+    static let lidarLimit: Float = 5
+
+    /// Compact on-screen distance, e.g. "1.2 m", "4.5 ft", or "~7 m" when beyond LiDAR.
     static func display(_ meters: Float, _ unit: DistanceUnit) -> String {
+        if meters > lidarLimit {
+            return unit == .meters ? String(format: "~%.0f m", meters) : String(format: "~%.0f ft", meters * feetPerMeter)
+        }
         switch unit {
         case .meters:
             return String(format: "%.1f m", meters)
@@ -16,6 +22,10 @@ enum Units {
 
     /// Distance phrased for speech, e.g. "1.5 meters", "80 centimeters", "4 feet".
     static func spoken(_ meters: Float, _ unit: DistanceUnit) -> String {
+        if meters > lidarLimit {
+            let n = unit == .meters ? Int(meters.rounded()) : Int((meters * feetPerMeter / 5).rounded() * 5)
+            return "about \(n) \(unit == .meters ? "meters" : "feet")"
+        }
         switch unit {
         case .meters:
             if meters < 1 {

@@ -11,34 +11,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     ForEach(ScanMode.allCases) { mode in
-                        Button {
-                            model.setMode(mode)
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: mode.icon)
-                                    .font(.title3)
-                                    .foregroundStyle(Theme.accent)
-                                    .frame(width: 28)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(mode.title).font(.headline)
-                                    Text(mode.detail)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 0)
-                                if settings.mode == mode {
-                                    Image(systemName: "checkmark")
-                                        .font(.body.weight(.bold))
-                                        .foregroundStyle(Theme.accent)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(settings.mode == mode ? [.isButton, .isSelected] : .isButton)
+                        ModeRow(mode: mode, selected: settings.mode == mode) { model.setMode(mode) }
                     }
                     if settings.mode == .find {
                         Picker("Looking for", selection: Binding(get: { settings.findTarget }, set: model.setFindTarget)) {
@@ -70,15 +43,15 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    Picker("Range", selection: $settings.range) {
-                        ForEach(settings.unit.rangePresets, id: \.self) { preset in
+                    Picker("Range (\(settings.mode.title))", selection: $settings.range) {
+                        ForEach(settings.rangePresets, id: \.self) { preset in
                             Text(Units.rangeLabel(preset, settings.unit)).tag(preset)
                         }
                     }
                 } header: {
                     Text("Distance")
                 } footer: {
-                    Text("Only things closer than the range are announced and sounded. LiDAR is most accurate within about 5 m (16 ft).")
+                    Text("Only things closer than the range are announced and sounded. Each mode remembers its own range. LiDAR measures precisely up to about 5 m (16 ft); Explore, Find and Point can reach about 10 m (33 ft) using ARKit's estimates, shown with a ~ and spoken as \"about\". Walk stays within LiDAR range.")
                 }
 
                 Section {
@@ -103,17 +76,9 @@ struct SettingsView: View {
 
                 Section {
                     ForEach(soundGuide, id: \.title) { item in
-                        Button {
+                        SoundPreviewRow(title: item.title, icon: item.icon) {
                             model.previewSound(item.earcon)
-                        } label: {
-                            HStack {
-                                Label(item.title, systemImage: item.icon)
-                                Spacer()
-                                Image(systemName: "play.circle.fill").foregroundStyle(Theme.accent)
-                            }
                         }
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel("Play the \(item.title) sound")
                     }
                 } header: {
                     Text("Sound guide")
@@ -218,5 +183,103 @@ private struct LabeledSlider: View {
                 .tint(Theme.accent)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A mode with its one-line tagline; the full description folds open with the info button.
+private struct ModeRow: View {
+    let mode: ScanMode
+    let selected: Bool
+    let select: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button(action: select) {
+                    HStack(spacing: 12) {
+                        Image(systemName: mode.icon)
+                            .font(.title3)
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 28)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(mode.title).font(.headline)
+                            Text(mode.tagline).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.bold))
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                        .background(Color.secondary.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Hide details" : "Show details")
+                .accessibilityHint("About \(mode.title) mode")
+            }
+            if expanded {
+                Text(mode.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 40)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// A sound-guide row that clearly reacts while its sample plays: highlight, animated speaker, haptic.
+private struct SoundPreviewRow: View {
+    let title: String
+    let icon: String
+    let play: () -> Void
+    @State private var playing = false
+    @State private var taps = 0
+
+    var body: some View {
+        Button {
+            play()
+            taps += 1
+            let tap = taps
+            withAnimation(.easeOut(duration: 0.12)) { playing = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                guard tap == taps else { return } // a newer tap restarted the highlight
+                withAnimation(.easeOut(duration: 0.3)) { playing = false }
+            }
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                Image(systemName: playing ? "speaker.wave.3.fill" : "play.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Theme.accent)
+                    .symbolEffect(.variableColor.iterative, isActive: playing)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 30)
+            }
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .listRowBackground(playing ? Theme.accent.opacity(0.22) : Color(.secondarySystemGroupedBackground))
+        .accessibilityLabel("Play the \(title) sound")
     }
 }

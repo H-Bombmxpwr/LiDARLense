@@ -8,11 +8,13 @@ enum DistanceUnit: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { self == .meters ? "Meters" : "Feet" }
 
-    /// Preset detection ranges offered in the range picker, stored in meters.
-    var rangePresets: [Float] {
+    /// Preset detection ranges offered in the range picker, stored in meters. Walk stays within what
+    /// LiDAR measures well (~5 m); the other modes reach further using ARKit's estimated surfaces.
+    func rangePresets(for mode: ScanMode) -> [Float] {
+        let far = mode != .walk
         switch self {
-        case .meters: return [1, 1.5, 2, 3, 4, 5]
-        case .feet: return [3, 5, 7, 10, 13, 16].map { $0 / Units.feetPerMeter }
+        case .meters: return far ? [1, 2, 3, 5, 7, 10] : [1, 1.5, 2, 3, 4, 5]
+        case .feet: return (far ? [3, 7, 10, 16, 23, 33] : [3, 5, 7, 10, 13, 16]).map { $0 / Units.feetPerMeter }
         }
     }
 }
@@ -58,6 +60,25 @@ enum ScanMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var defaultRange: Float {
+        switch self {
+        case .walk: return 3
+        case .explore: return 5
+        case .find: return 10
+        case .point: return 10
+        }
+    }
+
+    /// One line shown under the mode name; the full description expands on demand.
+    var tagline: String {
+        switch self {
+        case .walk: return "Getting around safely"
+        case .explore: return "Learn what's around you"
+        case .find: return "Locate one kind of object"
+        case .point: return "Measure what the crosshair is on"
+        }
+    }
+
     var title: String {
         switch self {
         case .walk: return "Walk"
@@ -80,8 +101,8 @@ enum ScanMode: String, CaseIterable, Identifiable {
         switch self {
         case .walk: return "For getting around. Quiet while your path is clear. Ticks when something is in your way, chimes toward a doorway or opening when you're blocked, and warns about drops and stairs. Shows everything it recognizes but only names people, animals and vehicles."
         case .explore: return "For learning a space. Names everything it recognizes as it comes into range, plays a tone for the nearest object and a tick for obstacles, and warns about drops."
-        case .find: return "For locating one thing. Pick what to look for; only that is shown. A beacon plays from its direction and speeds up as you get closer. If it's out of view, Describe says where you last passed it."
-        case .point: return "For measuring. Object recognition is off; it's just the crosshair. A tick speeds up as the surface gets closer, like a cane. Describe says how far away it is."
+        case .find: return "For locating one thing. Pick what to look for; the model ignores everything else, so only that is boxed. A beacon plays from its direction and speeds up as you get closer. If it's out of view, Describe says where you last saw it."
+        case .point: return "For measuring. The object model only looks at the middle of the view and only boxes what's under the crosshair. A tick speeds up as the surface gets closer, like a cane. Describe says what it is and how far."
         }
     }
 }
@@ -100,15 +121,32 @@ enum FindTargets {
 final class AppSettings {
     @ObservationIgnored private let defaults = UserDefaults.standard
 
-    /// Maximum distance (meters) at which things are reported.
-    var range: Float { didSet { defaults.set(range, forKey: "range") } }
+    /// Maximum distance (meters) at which things are reported. Each mode keeps its own.
+    var range: Float { didSet { defaults.set(range, forKey: "range.\(mode.rawValue)") } }
     var unit: DistanceUnit {
         didSet {
             defaults.set(unit.rawValue, forKey: "unit")
-            range = unit.rangePresets.min(by: { abs($0 - range) < abs($1 - range) }) ?? range
+            range = Self.snap(range, unit.rangePresets(for: mode))
         }
     }
-    var mode: ScanMode { didSet { defaults.set(mode.rawValue, forKey: "mode") } }
+    var rangePresets: [Float] { unit.rangePresets(for: mode) }
+
+    private static func snap(_ value: Float, _ presets: [Float]) -> Float {
+        presets.min(by: { abs($0 - value) < abs($1 - value) }) ?? value
+    }
+
+    private static func savedRange(_ mode: ScanMode, _ unit: DistanceUnit) -> Float {
+        let d = UserDefaults.standard
+        let key = "range.\(mode.rawValue)"
+        let value = d.object(forKey: key) == nil ? mode.defaultRange : d.float(forKey: key)
+        return snap(value, unit.rangePresets(for: mode))
+    }
+    var mode: ScanMode {
+        didSet {
+            defaults.set(mode.rawValue, forKey: "mode")
+            range = Self.savedRange(mode, unit)
+        }
+    }
     /// Friendly label searched for in Find mode.
     var findTarget: String { didSet { defaults.set(findTarget, forKey: "findTarget") } }
     /// Walk mode: chime from the direction of a doorway/opening when the path ahead is blocked.
@@ -138,9 +176,9 @@ final class AppSettings {
         let defaultUnit: DistanceUnit = Locale.current.measurementSystem == .us ? .feet : .meters
         let savedUnit = DistanceUnit(rawValue: d.string(forKey: "unit") ?? "") ?? defaultUnit
         unit = savedUnit
-        let savedRange = float("range", 3)
-        range = savedUnit.rangePresets.min(by: { abs($0 - savedRange) < abs($1 - savedRange) }) ?? savedRange
-        mode = ScanMode(rawValue: d.string(forKey: "mode") ?? "") ?? .walk
+        let savedMode = ScanMode(rawValue: d.string(forKey: "mode") ?? "") ?? .walk
+        mode = savedMode
+        range = Self.savedRange(savedMode, savedUnit)
         findTarget = d.string(forKey: "findTarget") ?? "chair"
         gapChime = bool("gapChime", true)
         dropWarnings = bool("dropWarnings", true)

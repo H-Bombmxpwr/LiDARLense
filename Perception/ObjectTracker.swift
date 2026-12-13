@@ -27,7 +27,9 @@ final class ObjectTracker {
         tracks.removeAll()
     }
 
-    func update(with detections: [FrameDetection], at time: Double) -> [TrackedObject] {
+    /// `minHits` overrides how many frames something must be seen before it's reported.
+    func update(with detections: [FrameDetection], at time: Double, minHits: Int? = nil) -> [TrackedObject] {
+        let minHits = minHits ?? self.minHits
         var unmatched = Array(detections.indices)
         var matchedTracks = Set<Int>()
 

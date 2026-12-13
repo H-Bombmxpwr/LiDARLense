@@ -150,7 +150,7 @@ struct NearestReadout: View {
 
     var body: some View {
         let r = model.readout
-        let color = Theme.proximityColor(r.distance, range: model.settings.mode == .find ? 5 : model.settings.range)
+        let color = Theme.proximityColor(r.distance, range: model.settings.mode == .find ? 10 : model.settings.range)
         let idle = r.distance == nil
 
         HStack(spacing: 12) {
@@ -191,7 +191,7 @@ struct RangeSelector: View {
     var compact = false
     var onChange: () -> Void = {}
 
-    private var presets: [Float] { settings.unit.rangePresets }
+    private var presets: [Float] { settings.rangePresets }
     private var selectedIndex: Int {
         presets.indices.min(by: { abs(presets[$0] - settings.range) < abs(presets[$1] - settings.range) }) ?? 0
     }

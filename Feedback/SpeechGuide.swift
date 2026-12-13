@@ -145,10 +145,10 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
         speak("Drop ahead, \(Units.spoken(distance, unit)).", interrupt: true)
     }
 
-    /// Point mode Describe: how far the crosshair is.
-    func describePoint(centerDistance: Float?) {
-        if let d = centerDistance {
-            speak("\(Units.spoken(d, unit)).", interrupt: true)
+    /// Point mode Describe: what the crosshair is on (if recognized) and how far.
+    func describePoint(name: String?, distance: Float?) {
+        if let d = distance {
+            speak([name?.capitalized, "\(Units.spoken(d, unit))."].compactMap { $0 }.joined(separator: ", "), interrupt: true)
         } else {
             speak("Nothing measured. Try pointing at something closer.", interrupt: true)
         }

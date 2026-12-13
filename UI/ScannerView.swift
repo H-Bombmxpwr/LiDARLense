@@ -45,12 +45,14 @@ struct ScannerView: View {
 
     @ViewBuilder
     private var scanningLayer: some View {
-            if model.settings.showBoxes, model.settings.mode != .point {
+            if model.settings.showBoxes {
+                // Find and Point aren't limited by range: show the target / pointed thing wherever it is.
+                let focused = model.settings.mode == .find || model.settings.mode == .point
                 DetectionOverlay(
                     objects: model.displayedObjects,
-                    range: model.settings.range,
+                    range: focused ? max(model.settings.range, 10) : model.settings.range,
                     unit: model.settings.unit,
-                    showOutOfRange: model.settings.showOutOfRange
+                    showOutOfRange: focused || model.settings.showOutOfRange
                 )
                 .ignoresSafeArea()
             }
