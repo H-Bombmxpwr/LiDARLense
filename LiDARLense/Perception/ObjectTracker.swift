@@ -17,28 +17,61 @@ struct FrameDetection {
 final class ObjectTracker {
     private var tracks: [TrackedObject] = []
     private var nextID = 1
+    /// Per track: how much evidence there is for each label, so chair/couch flicker settles on one name.
+    private var votes: [Int: [String: Float]] = [:]
+    private var lastGeometry: CameraGeometry?
 
-    /// Frames an object must be seen before it is reported (filters one-frame false positives).
-    private let minHits = 2
     /// Seconds an object may go unseen before it is dropped.
     private let maxAge: Double = 0.9
 
     func reset() {
         tracks.removeAll()
+        votes.removeAll()
+        lastGeometry = nil
     }
 
-    /// `minHits` overrides how many frames something must be seen before it's reported.
-    func update(with detections: [FrameDetection], at time: Double, minHits: Int? = nil) -> [TrackedObject] {
-        let minHits = minHits ?? self.minHits
+    /// Objects seen at least `minHits` times (filters one-frame false positives).
+    func objects(minHits: Int) -> [TrackedObject] {
+        tracks.filter { $0.hits >= minHits }
+    }
+
+    /// Shifts every track by how the camera moved since the last call, so boxes, distances and sound
+    /// directions stay right between detections.
+    func follow(_ geometry: CameraGeometry, display: CGAffineTransform) {
+        defer { lastGeometry = geometry }
+        guard let old = lastGeometry else { return }
+        for i in tracks.indices {
+            guard let world = tracks[i].worldPosition,
+                  let before = old.project(world: world)?.applying(display),
+                  let after = geometry.project(world: world)?.applying(display) else { continue }
+            tracks[i].viewRect = tracks[i].viewRect.offsetBy(dx: after.x - before.x, dy: after.y - before.y)
+            tracks[i].direction = geometry.listenerDirection(world: world)
+            if let d = tracks[i].distance {
+                let change = simd_distance(world, geometry.cameraPosition) - simd_distance(world, old.cameraPosition)
+                tracks[i].distance = max(0.05, d + change)
+            }
+        }
+    }
+
+    /// Matches one frame's detections to the tracks. Only detections of at least `startConfidence`
+    /// can begin a new track; weaker ones just keep an existing one alive.
+    func update(with allDetections: [FrameDetection], at time: Double, startConfidence: Float) {
+        // The model sometimes gives one object two names; keep the surer one.
+        var detections: [FrameDetection] = []
+        for det in allDetections.sorted(by: { $0.confidence > $1.confidence })
+        where !detections.contains(where: { iou($0.viewRect, det.viewRect) > 0.75 }) {
+            detections.append(det)
+        }
         var unmatched = Array(detections.indices)
         var matchedTracks = Set<Int>()
 
         // Greedy matching by IoU, best pairs first.
         var pairs: [(track: Int, det: Int, iou: CGFloat)] = []
         for (ti, track) in tracks.enumerated() {
-            for (di, det) in detections.enumerated() where det.label == track.label {
+            for (di, det) in detections.enumerated() {
                 let overlap = iou(track.viewRect, det.viewRect)
-                if overlap > 0.25 { pairs.append((ti, di, overlap)) }
+                // A different name needs a much better overlap to count as the same object.
+                if overlap > (det.label == track.label ? 0.25 : 0.6) { pairs.append((ti, di, overlap)) }
             }
         }
         pairs.sort { $0.iou > $1.iou }
@@ -64,13 +97,21 @@ final class ObjectTracker {
             if let w = det.worldPosition {
                 track.worldPosition = track.worldPosition.map { simd_mix($0, w, SIMD3(repeating: 0.4)) } ?? w
             }
+            var tally = (votes[track.id] ?? [:]).mapValues { $0 * 0.9 }
+            tally[det.label, default: 0] += det.confidence
+            votes[track.id] = tally
+            if det.label != track.label, tally[det.label, default: 0] > tally[track.label, default: 0] * 1.3 {
+                track.label = det.label
+                track.category = ObjectCategory.from(label: det.label)
+            }
             track.lastSeen = time
             track.hits += 1
             tracks[pair.track] = track
         }
 
-        for di in unmatched {
+        for di in unmatched where detections[di].confidence >= startConfidence {
             let det = detections[di]
+            votes[nextID] = [det.label: det.confidence]
             tracks.append(TrackedObject(
                 id: nextID,
                 label: det.label,
@@ -88,7 +129,8 @@ final class ObjectTracker {
         }
 
         tracks.removeAll { time - $0.lastSeen > maxAge }
-        return tracks.filter { $0.hits >= minHits }
+        let alive = Set(tracks.map(\.id))
+        votes = votes.filter { alive.contains($0.key) }
     }
 
     private func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {

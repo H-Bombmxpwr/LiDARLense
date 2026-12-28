@@ -13,6 +13,17 @@ struct ControlPanel: View {
             } else {
                 RangeSelector(settings: model.settings, compact: true, onChange: model.announceRange)
             }
+            // The one thing you reach for most gets the biggest target.
+            ActionButton(
+                title: "Describe",
+                systemImage: "text.viewfinder",
+                isOn: nil,
+                tint: Theme.accent,
+                wide: true,
+                hint: describeHint
+            ) {
+                model.describeScene()
+            }
             HStack(spacing: 8) {
                 ActionButton(
                     title: model.settings.muted ? "Unmute" : "Mute",
@@ -22,14 +33,6 @@ struct ControlPanel: View {
                     hint: model.settings.muted ? "Turns sounds and voice back on" : "Silences all sounds and voice"
                 ) {
                     model.toggleMute()
-                }
-                ActionButton(
-                    title: "Describe",
-                    systemImage: "text.viewfinder",
-                    isOn: nil,
-                    hint: describeHint
-                ) {
-                    model.describeScene()
                 }
                 ActionButton(
                     title: "Light",
@@ -52,7 +55,8 @@ struct ControlPanel: View {
             }
         }
         .padding(12)
-        .glassCard(cornerRadius: 24)
+        .glassCard(cornerRadius: 28)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var describeHint: String {
@@ -88,8 +92,8 @@ struct FindTargetPicker: View {
             }
             .font(Theme.rounded(.subheadline, .semibold))
             .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.white.opacity(0.08), in: Capsule())
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.control, in: Capsule())
             .foregroundStyle(.white)
         }
         .accessibilityLabel("Looking for \(model.settings.findTarget)")
@@ -117,6 +121,7 @@ struct StartPanel: View {
                     .padding(.horizontal, 24)
             }
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
 
             Button {
                 model.toggleRunning()
@@ -130,10 +135,17 @@ struct StartPanel: View {
                 .frame(width: 210, height: 210)
                 .background(Theme.accent, in: Circle())
                 .foregroundStyle(.black)
-                .shadow(color: Theme.accent.opacity(0.5), radius: 30)
+                .shadow(color: Theme.accent.opacity(0.35), radius: 30)
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel("Start scanning")
+
+            if !model.route.isHeadphones && model.settings.soundEnabled {
+                Label("Headphones let you hear which direction things are.", systemImage: "headphones")
+                    .font(Theme.rounded(.subheadline, .medium))
+                    .foregroundStyle(Theme.near)
+                    .multilineTextAlignment(.center)
+            }
 
             Spacer()
 
@@ -152,28 +164,29 @@ struct NearestReadout: View {
         let r = model.readout
         let color = Theme.proximityColor(r.distance, range: model.settings.mode == .find ? 5 : model.settings.range)
         let idle = r.distance == nil
+        let idleColor = r.isWarning ? Theme.near : Theme.far
 
         HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(idle ? Theme.far.opacity(0.18) : color.opacity(0.22))
-                    .frame(width: 40, height: 40)
+                    .fill(idle ? idleColor.opacity(0.18) : color.opacity(0.22))
+                    .frame(width: 48, height: 48)
                 Image(systemName: r.icon)
-                    .font(.system(size: 18, weight: .heavy))
-                    .foregroundStyle(idle ? Theme.far : color)
+                    .font(.system(size: 22, weight: .heavy))
+                    .foregroundStyle(idle ? idleColor : color)
                     .rotationEffect(.radians(r.icon == "arrow.up" ? Double(r.azimuth ?? 0) * 1.5 : 0))
             }
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(r.title)
-                    .font(Theme.rounded(.headline, .bold))
+                    .font(Theme.rounded(.title2, .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(r.detail)
-                    .font(Theme.rounded(.subheadline, .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(Theme.rounded(.title3, .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
                     .lineLimit(1)
-                    .contentTransition(.numericText())
+                    .minimumScaleFactor(0.7)
             }
             Spacer(minLength: 0)
         }
@@ -218,8 +231,10 @@ struct RangeSelector: View {
                     } label: {
                         Text(Units.rangeLabel(presets[i], settings.unit))
                             .font(Theme.rounded(.subheadline, .bold).monospacedDigit())
-                            .frame(maxWidth: .infinity, minHeight: compact ? 36 : 54)
-                            .background(selected ? Theme.accent : Color.white.opacity(0.08), in: Capsule())
+                            .frame(maxWidth: .infinity, minHeight: compact ? 44 : 54)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .background(selected ? Color.white : Theme.control, in: Capsule())
                             .foregroundStyle(selected ? .black : .white)
                     }
                     .buttonStyle(.plain)
@@ -255,6 +270,8 @@ struct ActionButton: View {
     /// Overrides the background color (e.g. orange while muted).
     var tint: Color? = nil
     var foreground: Color? = nil
+    /// Full-width primary button: icon beside a larger title.
+    var wide = false
     var hint: String = ""
     let action: () -> Void
 
@@ -265,19 +282,20 @@ struct ActionButton: View {
             taps += 1
             action()
         } label: {
-            VStack(spacing: 3) {
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 3))
+            layout {
                 Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(height: 22)
+                    .font(.system(size: wide ? 22 : 20, weight: .semibold))
+                    .frame(height: 24)
                 Text(title)
-                    .font(Theme.rounded(.caption, .bold))
+                    .font(Theme.rounded(wide ? .title3 : .footnote, .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: 60)
             .background(
-                tint ?? (isOn == true ? Theme.accent : Color.white.opacity(0.12)),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                tint ?? (isOn == true ? Color.white : Theme.control),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .foregroundStyle(foreground ?? (tint != nil || isOn == true ? .black : .white))
             .contentShape(Rectangle())

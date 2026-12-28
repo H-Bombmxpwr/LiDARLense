@@ -47,6 +47,51 @@ struct Obstacle: Equatable {
     var distance: Float
     var direction: SIMD3<Float>
     var azimuth: Float { atan2(direction.x, -direction.z) }
+
+    /// Smooths small jitter, follows approaching things faster than receding ones, and jumps
+    /// straight to something that's clearly a different surface.
+    func blended(toward new: Obstacle) -> Obstacle {
+        guard abs(new.distance - distance) < 0.8 else { return new }
+        let alpha: Float = new.distance < distance ? 0.6 : 0.35
+        return Obstacle(distance: distance + (new.distance - distance) * alpha,
+                        direction: simd_normalize(simd_mix(direction, new.direction, SIMD3(repeating: 0.4))))
+    }
+}
+
+/// Turns a flickering measurement into a steady one: it must be present for `confirm` seconds before
+/// it counts, and its last value is held through gaps of up to `release` seconds.
+struct Latch<Value> {
+    let confirm: Double
+    let release: Double
+    private var value: Value?
+    private var since: Double?
+    private var lastSeen = 0.0
+    private var confirmed = false
+
+    init(confirm: Double, release: Double) {
+        self.confirm = confirm
+        self.release = release
+    }
+
+    mutating func reset() {
+        value = nil
+        since = nil
+        confirmed = false
+    }
+
+    /// `blend` combines the held value with the new one; without it the new value is used as is.
+    mutating func update(_ new: Value?, at time: Double, blend: (Value, Value) -> Value = { $1 }) -> Value? {
+        if let new {
+            value = value.map { blend($0, new) } ?? new
+            lastSeen = time
+            let start = since ?? time
+            since = start
+            if time - start >= confirm { confirmed = true }
+        } else if !confirmed || time - lastSeen > release {
+            reset()
+        }
+        return confirmed ? value : nil
+    }
 }
 
 struct PerceptionSnapshot {

@@ -32,6 +32,9 @@ final class SpatialSoundscape {
     // queue-only state
     private var cues: [String: SoundCue] = [:]
     private var lastFired: [String: TimeInterval] = [:]
+    private var lastAnyFired: TimeInterval = 0
+    /// Different cues never start closer together than this; they take turns instead of colliding.
+    private let minimumSpacing: TimeInterval = 0.14
     private var volume: Float = 0.8
     private var duck: Float = 1
     private var directionBoost: Float = 1.8
@@ -86,7 +89,7 @@ final class SpatialSoundscape {
             running = true
             startEngine()
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(15))
+            timer.schedule(deadline: .now(), repeating: .milliseconds(15), leeway: .milliseconds(4))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
@@ -107,7 +110,7 @@ final class SpatialSoundscape {
     func update(cues newCues: [SoundCue], volume: Float, ducked: Bool, directionBoost: Float, headphones: Bool) {
         queue.async { [self] in
             self.volume = volume
-            self.duck = ducked ? 0.45 : 1
+            self.duck = ducked ? 0.3 : 1
             self.directionBoost = directionBoost
             if headphones != self.headphones {
                 self.headphones = headphones
@@ -203,13 +206,13 @@ final class SpatialSoundscape {
     private func tick() {
         guard running, engine.isRunning else { return }
         let now = CACurrentMediaTime()
-        for (key, cue) in cues {
-            let last = lastFired[key] ?? 0
-            if now - last >= cue.interval {
-                lastFired[key] = now
-                play(cue)
-            }
-        }
+        guard cues.count < 2 || now - lastAnyFired >= minimumSpacing else { return }
+        // One cue per tick, the most overdue first.
+        func overdue(_ cue: SoundCue) -> TimeInterval { now - (lastFired[cue.key] ?? 0) - cue.interval }
+        guard let cue = cues.values.max(by: { overdue($0) < overdue($1) }), overdue(cue) >= 0 else { return }
+        lastFired[cue.key] = now
+        lastAnyFired = now
+        play(cue)
     }
 
     private func play(_ cue: SoundCue) {
@@ -228,7 +231,8 @@ final class SpatialSoundscape {
             y: radius * sin(elevation),
             z: -radius * cos(azimuth) * cos(elevation)
         )
-        voice.volume = volume * duck * (0.35 + 0.65 * max(0, min(1, cue.proximity)))
+        // Speech pushes everything into the background except the drop alarm.
+        voice.volume = volume * (cue.earcon == .drop ? 1 : duck) * (0.35 + 0.65 * max(0, min(1, cue.proximity)))
         voice.stop()
         voice.scheduleBuffer(buffer, at: nil, options: .interrupts)
         voice.play()

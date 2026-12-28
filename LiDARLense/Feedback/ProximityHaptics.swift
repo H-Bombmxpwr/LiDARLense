@@ -8,6 +8,12 @@ final class ProximityHaptics {
     private var proximity: Float?
     private var lastTap: TimeInterval = 0
 
+    /// Seconds between obstacle taps, shared by sound and vibration so they keep the same pace:
+    /// 1.2 s at the edge of range, 0.2 s touching.
+    static func interval(_ proximity: Float) -> TimeInterval {
+        1.2 - 1.0 * Double(pow(max(0, min(1, proximity)), 1.3))
+    }
+
     func start() {
         guard timer == nil else { return }
         generator.prepare()
@@ -30,7 +36,7 @@ final class ProximityHaptics {
     private func tick() {
         guard let p = proximity, p > 0.35 else { return }
         let now = CACurrentMediaTime()
-        let interval = Double(1.0 - 0.8 * p) // slower when farther, faster when touching
+        let interval = Self.interval(p)
         guard now - lastTap >= interval else { return }
         lastTap = now
         generator.impactOccurred(intensity: CGFloat(0.35 + 0.65 * p))

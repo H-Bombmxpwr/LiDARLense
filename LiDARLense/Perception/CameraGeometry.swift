@@ -45,6 +45,20 @@ struct CameraGeometry {
         return SIMD3(l.x, l.y, l.z)
     }
 
+    /// Where a world point lands in the raw-normalized image, or nil when it's behind the camera.
+    func project(world p: SIMD3<Float>) -> CGPoint? {
+        let c = cameraToWorld.inverse * SIMD4(p, 1)
+        guard c.z < -0.05 else { return nil }
+        return CGPoint(x: CGFloat((cx + fx * c.x / -c.z) / imageWidth),
+                       y: CGFloat((cy - fy * c.y / -c.z) / imageHeight))
+    }
+
+    /// Unit vector (listener space) toward a world point.
+    func listenerDirection(world p: SIMD3<Float>) -> SIMD3<Float> {
+        let l = cameraToListener * (cameraToWorld.inverse * SIMD4(p, 1))
+        return simd_normalize(SIMD3(l.x, l.y, l.z))
+    }
+
     /// Unit vector (listener space) pointing through a raw-normalized image point.
     func listenerDirection(rawX: Float, rawY: Float) -> SIMD3<Float> {
         simd_normalize(listener(cameraPoint(rawX: rawX, rawY: rawY, depth: 1)))

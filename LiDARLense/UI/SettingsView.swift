@@ -25,25 +25,10 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(isOn: $settings.gapChime) {
-                        Label("Doorway chime", systemImage: "door.left.hand.open")
-                    }
-                    Toggle(isOn: $settings.dropWarnings) {
-                        Label("Drop and stair warnings", systemImage: "stairs")
-                    }
-                } header: {
-                    Text("Guidance")
-                } footer: {
-                    Text("Doorway chime (Walk): when something blocks your path, a soft chime plays from the direction of the nearest opening wide enough to walk through. Drop warnings (Walk and Explore): an alarm and \"Drop ahead\" when the floor falls away, such as stairs down or a curb. Drops are only seen when the floor ahead is in view, so tilt the phone down a little if you want this.")
-                }
-
-                Section {
                     Picker("Units", selection: $settings.unit) {
                         ForEach(DistanceUnit.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
-
-                    Picker("Range (\(settings.mode.title))", selection: $settings.range) {
+                    Picker("\(settings.mode.title) range", selection: $settings.range) {
                         ForEach(settings.rangePresets, id: \.self) { preset in
                             Text(Units.rangeLabel(preset, settings.unit)).tag(preset)
                         }
@@ -51,77 +36,37 @@ struct SettingsView: View {
                 } header: {
                     Text("Distance")
                 } footer: {
-                    Text("Only things closer than the range are announced and sounded. Each mode remembers its own range. The iPhone LiDAR measures reliably up to about 5 m (16 ft), so that's the maximum.")
+                    Text("Only things closer than the range are reported. Each mode remembers its own.")
                 }
 
                 Section {
                     Toggle("Spatial sound", isOn: $settings.soundEnabled)
-                    Picker("Explore mode sounds", selection: $settings.soundMode) {
-                        ForEach(SoundMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    LabeledSlider(title: "Volume", value: $settings.volume, range: 0.1...1, format: { "\(Int($0 * 100))%" })
-                    LabeledSlider(title: "Left / right emphasis", value: $settings.directionBoost, range: 1...3, format: { String(format: "%.1f×", $0) })
-                    HStack {
-                        Label(model.route.outputName, systemImage: model.route.isHeadphones ? "headphones" : "speaker.wave.2")
-                        Spacer()
-                        RoutePickerButton(tint: UIColor(Theme.accent))
-                            .frame(width: 36, height: 36)
-                            .accessibilityLabel("Choose audio output")
-                    }
-                } header: {
-                    Text("Sound")
-                } footer: {
-                    Text("In Explore: " + settings.soundMode.detail + " Closer things repeat faster and louder. Use headphones to hear direction.")
-                }
-
-                Section {
-                    ForEach(soundGuide, id: \.title) { item in
-                        SoundPreviewRow(title: item.title, icon: item.icon) {
-                            model.previewSound(item.earcon)
-                        }
-                    }
-                } header: {
-                    Text("Sound guide")
-                } footer: {
-                    Text("Tap to learn what each sound means. Scanning is paused while Settings is open.")
-                }
-
-                Section("Voice") {
+                    LabeledSlider(title: "Volume", value: $settings.volume, range: 0.1...1, step: 0.05, format: { "\(Int(($0 * 100).rounded()))%" })
+                        .disabled(!settings.soundEnabled)
                     Toggle("Spoken announcements", isOn: $settings.speechEnabled)
-                    Toggle("Announce new objects", isOn: $settings.announceNewObjects)
-                        // Walk only names people, animals and vehicles; Explore names everything.
+                    LabeledSlider(title: "Speaking rate", value: $settings.speechRate, range: 0.6...1.6, step: 0.1, format: { String(format: "%.1f×", $0) })
                         .disabled(!settings.speechEnabled)
-                    LabeledSlider(title: "Speaking rate", value: $settings.speechRate, range: 0.6...1.6, format: { String(format: "%.1f×", $0) })
-                        .disabled(!settings.speechEnabled)
+                    Toggle("Vibration", isOn: $settings.hapticsEnabled)
+                    NavigationLink("Learn the sounds") { soundGuideScreen }
+                } header: {
+                    Text("Feedback")
+                } footer: {
+                    Text("Sound and vibration speed up as an obstacle gets closer. Use headphones to hear direction.")
                 }
 
                 Section {
-                    Toggle("Proximity vibration", isOn: $settings.hapticsEnabled)
+                    Toggle("Drop and stair warnings", isOn: $settings.dropWarnings)
+                    Toggle("Doorway chime", isOn: $settings.gapChime)
                 } header: {
-                    Text("Haptics")
+                    Text("Guidance")
                 } footer: {
-                    Text("Taps speed up as you get closer to an obstacle — like a parking sensor.")
-                }
-
-                Section("Display") {
-                    Toggle("Show boxes and labels", isOn: $settings.showBoxes)
-                    Toggle("Show things beyond range", isOn: $settings.showOutOfRange)
-                        .disabled(!settings.showBoxes)
+                    Text("Drops are only seen when the floor ahead is in view, so tilt the phone down a little. The doorway chime plays in Walk, from the nearest opening, when your path is blocked.")
                 }
 
                 Section {
-                    LabeledSlider(title: "Minimum confidence", value: $settings.minConfidence, range: 0.25...0.85, format: { "\(Int($0 * 100))%" })
-                    LabeledContent("Model", value: modelDescription)
-                    LabeledContent("Depth sensor", value: model.hasLiDAR ? "LiDAR" : "Not available (estimates)")
-                } header: {
-                    Text("Recognition")
+                    NavigationLink("Advanced") { advancedScreen }
                 } footer: {
-                    Text("Lower confidence finds more objects but makes more mistakes.")
-                }
-
-                Section("Tips") {
-                    Text("Hold the phone upright at chest height, pointing where you're walking.")
-                    Text("Double-tap anywhere on the camera, or use the VoiceOver magic tap (two-finger double-tap), to Describe. What it says depends on the mode.")
+                    Text("To hear a description at any time, double-tap the camera, or use the VoiceOver magic tap (two-finger double-tap).")
                 }
             }
             .navigationTitle("Settings")
@@ -131,13 +76,66 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onChange(of: settings.minConfidence) { model.settingsChanged() }
-            .onChange(of: settings.range) { model.settingsChanged() }
-            .onChange(of: settings.hapticsEnabled) { model.settingsChanged() }
-            .onChange(of: settings.speechEnabled) { model.settingsChanged() }
         }
-        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var soundGuideScreen: some View {
+        Form {
+            Section {
+                ForEach(soundGuide, id: \.title) { item in
+                    SoundPreviewRow(title: item.title, icon: item.icon) {
+                        model.previewSound(item.earcon)
+                    }
+                }
+            } footer: {
+                Text("Tap to hear what each sound means. Scanning is paused while Settings is open.")
+            }
+        }
+        .navigationTitle("Learn the sounds")
+    }
+
+    private var advancedScreen: some View {
+        @Bindable var settings = model.settings
+
+        return Form {
+            Section {
+                Picker("Explore sounds", selection: $settings.soundMode) {
+                    ForEach(SoundMode.allCases) { Text($0.title).tag($0) }
+                }
+                LabeledSlider(title: "Left / right emphasis", value: $settings.directionBoost, range: 1...3, step: 0.1, format: { String(format: "%.1f×", $0) })
+                Toggle("Announce new objects", isOn: $settings.announceNewObjects)
+                    .disabled(!settings.speechEnabled)
+                HStack {
+                    Label(model.route.outputName, systemImage: model.route.isHeadphones ? "headphones" : "speaker.wave.2")
+                    Spacer()
+                    RoutePickerButton(tint: UIColor(Theme.accent))
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("Choose audio output")
+                }
+            } header: {
+                Text("Sound and voice")
+            } footer: {
+                Text(settings.soundMode.detail)
+            }
+
+            Section("Display") {
+                Toggle("Show boxes and labels", isOn: $settings.showBoxes)
+                Toggle("Show things beyond range", isOn: $settings.showOutOfRange)
+                    .disabled(!settings.showBoxes)
+            }
+
+            Section {
+                LabeledSlider(title: "Minimum confidence", value: $settings.minConfidence, range: 0.25...0.85, step: 0.05, format: { "\(Int(($0 * 100).rounded()))%" })
+                LabeledContent("Model", value: modelDescription)
+                LabeledContent("Depth sensor", value: model.hasLiDAR ? "LiDAR" : "Not available (estimates)")
+            } header: {
+                Text("Recognition")
+            } footer: {
+                Text("Lower confidence finds more objects but makes more mistakes.")
+            }
+        }
+        .navigationTitle("Advanced")
     }
 
     private var modelDescription: String {
@@ -170,6 +168,7 @@ private struct LabeledSlider: View {
     let title: String
     @Binding var value: Float
     let range: ClosedRange<Float>
+    let step: Float
     let format: (Float) -> String
 
     var body: some View {
@@ -179,10 +178,12 @@ private struct LabeledSlider: View {
                 Spacer()
                 Text(format(value)).foregroundStyle(.secondary).monospacedDigit()
             }
-            Slider(value: $value, in: range)
+            .accessibilityHidden(true) // the slider itself says both
+            Slider(value: $value, in: range, step: step)
                 .tint(Theme.accent)
+                .accessibilityLabel(title)
+                .accessibilityValue(format(value))
         }
-        .accessibilityElement(children: .combine)
     }
 }
 

@@ -15,7 +15,7 @@ struct DetectionOverlay: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .animation(.easeOut(duration: 0.15), value: objects)
+            .animation(.linear(duration: 0.08), value: objects) // one update long, so motion is continuous
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true) // spoken feedback covers this
@@ -113,8 +113,6 @@ struct CenterReticle: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(.black.opacity(0.55), in: Capsule())
-                .contentTransition(.numericText())
-                .animation(.easeOut(duration: 0.15), value: distance)
                 .fixedSize()
                 .offset(y: 44)
         }

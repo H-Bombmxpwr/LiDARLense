@@ -32,6 +32,8 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
     var onSnapshot: ((PerceptionSnapshot) -> Void)?
     var onTrackingStatus: ((TrackingStatus) -> Void)?
     var onModelStatus: ((ModelStatus) -> Void)?
+    /// World coordinates were reset (e.g. after a phone call), so remembered positions are now wrong.
+    var onWorldReset: (() -> Void)?
 
     private let delegateQueue = DispatchQueue(label: "lidarlense.ar-delegate", qos: .userInteractive)
     private let workQueue = DispatchQueue(label: "lidarlense.perception", qos: .userInitiated)
@@ -40,12 +42,24 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
     private var configStorage = PerceptionConfig()
     private var busy = false
     private var lastProcessed: TimeInterval = 0
-    /// ~10 Hz is plenty for walking speed and keeps the phone cool.
-    private let minFrameInterval: TimeInterval = 1.0 / 10.0
+    /// Between `start()` and `pause()`. Main thread only.
+    private var active = false
+
+    /// How often depth is scanned, and on how many of those passes the (much costlier) object model
+    /// runs. In between, tracked objects are moved with the camera. Backs off when the phone is hot.
+    private static var pace: (interval: TimeInterval, detectEvery: Int) {
+        let info = ProcessInfo.processInfo
+        switch info.thermalState {
+        case .critical: return (1.0 / 7, 3)
+        case .serious: return (1.0 / 10, 3)
+        default: return info.isLowPowerModeEnabled ? (1.0 / 10, 2) : (1.0 / 15, 2)
+        }
+    }
 
     // workQueue only
     private var detector: ObjectDetector?
     private let tracker = ObjectTracker()
+    private var pass = 0
 
     var config: PerceptionConfig {
         get { lock.withLock { configStorage } }
@@ -66,7 +80,16 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
             report(.unavailable("This device doesn't support AR world tracking."))
             return
         }
+        active = true
         let configuration = ARWorldTrackingConfiguration()
+        // The default is 60 fps, but nothing here shows or uses more than 30.
+        let standard = configuration.videoFormat
+        if let format = ARWorldTrackingConfiguration.supportedVideoFormats.first(where: {
+            $0.framesPerSecond == 30 && $0.captureDeviceType == standard.captureDeviceType
+                && $0.imageResolution == standard.imageResolution
+        }) {
+            configuration.videoFormat = format
+        }
         if hasLiDAR {
             configuration.frameSemantics.insert(.smoothedSceneDepth)
         }
@@ -77,6 +100,7 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
     }
 
     func pause() {
+        active = false
         session.pause()
         workQueue.async { [tracker] in tracker.reset() }
     }
@@ -120,8 +144,9 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         let timestamp = frame.timestamp
+        let pace = Self.pace
         let shouldProcess: Bool = lock.withLock {
-            guard !busy, timestamp - lastProcessed >= minFrameInterval else { return false }
+            guard !busy, timestamp - lastProcessed >= pace.interval - 0.005 else { return false }
             busy = true
             lastProcessed = timestamp
             return true
@@ -130,7 +155,7 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
 
         workQueue.async { [weak self] in
             guard let self else { return }
-            let snapshot = self.process(frame)
+            let snapshot = self.process(frame, detectEvery: pace.detectEvery)
             self.lock.withLock { self.busy = false }
             DispatchQueue.main.async { self.onSnapshot?(snapshot) }
         }
@@ -166,12 +191,17 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
-        DispatchQueue.main.async { [weak self] in self?.start() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.active else { return }
+            self.workQueue.async { [tracker = self.tracker] in tracker.reset() }
+            self.onWorldReset?()
+            self.start()
+        }
     }
 
     // MARK: - Frame processing (workQueue)
 
-    private func process(_ frame: ARFrame) -> PerceptionSnapshot {
+    private func process(_ frame: ARFrame, detectEvery: Int) -> PerceptionSnapshot {
         let cfg = config
         let geometry = CameraGeometry(frame: frame)
         let display = frame.displayTransform(for: .portrait, viewportSize: cfg.viewportSize)
@@ -181,22 +211,37 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         snapshot.timestamp = frame.timestamp
         snapshot.worldToListener = frame.camera.viewMatrix(for: .portrait)
 
+        // Keep known objects glued to the real world as the phone moves.
+        tracker.follow(geometry, display: display)
+        let detecting = pass % detectEvery == 0
+        pass += 1
+
+        // A new object must reach `startConfidence`; one already being tracked may dip a little lower,
+        // so borderline objects don't blink in and out.
+        let startConfidence: Float
+        let keepConfidence: Float
+        switch cfg.detection {
+        case .everything: (startConfidence, keepConfidence) = (cfg.minConfidence, cfg.minConfidence * 0.7)
+        // Stricter bar: a false "chair" is worse than a slightly late real one.
+        case .only: (startConfidence, keepConfidence) = (max(cfg.minConfidence, 0.55), max(cfg.minConfidence, 0.55) * 0.75)
+        case .crosshair: (startConfidence, keepConfidence) = (cfg.minConfidence, cfg.minConfidence)
+        }
+
         // 1. Recognize objects (no depth needed yet).
         let roi = cfg.detection == .crosshair
             ? CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.4) // centered, so orientation doesn't matter
             : CGRect(x: 0, y: 0, width: 1, height: 1)
-        let found = detector?.detect(in: frame.capturedImage, regionOfInterest: roi) ?? []
+        let found = detecting ? detector?.detect(in: frame.capturedImage, regionOfInterest: roi) ?? [] : []
         var candidates: [(label: String, confidence: Float, raw: CGRect)] = []
-        for d in found {
+        for d in found where d.confidence >= keepConfidence {
             let label = Labels.friendly(d.label)
             switch cfg.detection {
             case .everything:
-                guard d.confidence >= cfg.minConfidence else { continue }
+                break
             case .only(let target):
-                // Stricter bar: a false "chair" is worse than a slightly late real one.
-                guard label == target, d.confidence >= max(cfg.minConfidence, 0.55) else { continue }
+                guard label == target else { continue }
             case .crosshair:
-                guard d.confidence >= cfg.minConfidence, d.visionBox.contains(CGPoint(x: 0.5, y: 0.5)) else { continue }
+                guard d.visionBox.contains(CGPoint(x: 0.5, y: 0.5)) else { continue }
             }
             candidates.append((label, d.confidence, CameraGeometry.rawRect(fromVisionBox: d.visionBox)))
         }
@@ -256,8 +301,9 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         }
 
         // In Find, require the target to hold steady a little longer before it's believed.
-        let hits = { if case .only = cfg.detection { return 4 } else { return 2 } }()
-        snapshot.objects = tracker.update(with: detections, at: frame.timestamp, minHits: hits)
+        let hits = { if case .only = cfg.detection { return 3 } else { return 2 } }()
+        if detecting { tracker.update(with: detections, at: frame.timestamp, startConfidence: startConfidence) }
+        snapshot.objects = tracker.objects(minHits: hits)
             .sorted { ($0.distance ?? .infinity) < ($1.distance ?? .infinity) }
         return snapshot
     }
@@ -279,7 +325,8 @@ final class PerceptionEngine: NSObject, ARSessionDelegate {
         var buckets = Array(repeating: [(distance: Float, point: SIMD3<Float>)](), count: sectorCount)
         var columnHits = Array(repeating: [Float](), count: columnCount)
 
-        let minHeight = floorY + 0.12
+        // With only a guessed floor height, leave more margin so the floor itself isn't an "obstacle".
+        let minHeight = floorY + (floorIsReal ? 0.12 : 0.3)
         let maxHeight = g.cameraPosition.y + 0.6
         let scaleX = g.imageWidth / Float(sampler.width)
         let scaleY = g.imageHeight / Float(sampler.height)

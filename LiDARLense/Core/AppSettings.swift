@@ -35,8 +35,8 @@ enum SoundMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .everything: return "A sonar tick for the nearest obstacle, plus a distinct tone for each recognized object."
-        case .obstacles: return "Only the sonar tick for whatever is nearest, recognized or not."
+        case .everything: return "A soft tap for the nearest obstacle, plus a distinct tone for each recognized object."
+        case .obstacles: return "Only the tap for whatever is nearest, recognized or not."
         case .objects: return "Only tones for recognized objects (people, chairs, tables…)."
         }
     }
@@ -98,10 +98,10 @@ enum ScanMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .walk: return "For getting around. Quiet while your path is clear. Ticks when something is in your way, chimes toward a doorway or opening when you're blocked, and warns about drops and stairs. Shows everything it recognizes but only names people, animals and vehicles."
-        case .explore: return "For learning a space. Names everything it recognizes as it comes into range, plays a tone for the nearest object and a tick for obstacles, and warns about drops."
+        case .walk: return "For getting around. Quiet while your path is clear. Taps when something is in your way, chimes toward a doorway or opening when you're blocked, and warns about drops and stairs. Shows everything it recognizes but only names people, animals and vehicles."
+        case .explore: return "For learning a space. Names everything it recognizes as it comes into range, plays a tone for the nearest object and a tap for obstacles, and warns about drops."
         case .find: return "For locating one thing. Pick what to look for; the model ignores everything else, so only that is boxed. A beacon plays from its direction and speeds up as you get closer. If it's out of view, Describe says where you last saw it."
-        case .point: return "For measuring. The object model only looks at the middle of the view and only boxes what's under the crosshair. A tick speeds up as the surface gets closer, like a cane. Describe says what it is and how far."
+        case .point: return "For measuring. The object model only looks at the middle of the view and only boxes what's under the crosshair. A tap speeds up as the surface gets closer, like a cane. Describe says what it is and how far."
         }
     }
 }

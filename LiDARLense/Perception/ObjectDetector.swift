@@ -21,7 +21,7 @@ final class ObjectDetector {
         for name in candidateModels {
             guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc") else { continue }
             let config = MLModelConfiguration()
-            config.computeUnits = .all // Neural Engine when available
+            config.computeUnits = .cpuAndNeuralEngine // leaves the GPU to the camera view and runs cooler
             let mlModel = try MLModel(contentsOf: url, configuration: config)
             let vnModel = try VNCoreMLModel(for: mlModel)
             return ObjectDetector(modelName: name, model: vnModel)

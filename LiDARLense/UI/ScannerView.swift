@@ -7,6 +7,7 @@ struct ScannerView: View {
     /// Hides every panel so just the camera, boxes and crosshair remain. Remembered between launches.
     @AppStorage("controlsHidden") private var controlsHidden = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
         ZStack {
@@ -45,21 +46,10 @@ struct ScannerView: View {
 
     @ViewBuilder
     private var scanningLayer: some View {
-            if model.settings.showBoxes {
-                // Find and Point aren't limited by range: show the target / pointed thing wherever it is.
-                let focused = model.settings.mode == .find || model.settings.mode == .point
-                DetectionOverlay(
-                    objects: model.displayedObjects,
-                    range: focused ? 5 : model.settings.range,
-                    unit: model.settings.unit,
-                    showOutOfRange: focused || model.settings.showOutOfRange
-                )
-                .ignoresSafeArea()
-            }
+            LiveOverlay(model: model)
 
-            CenterReticle(distance: model.snapshot.centerDistance, range: model.settings.range, unit: model.settings.unit)
-
-            if controlsHidden {
+            // Hiding the controls only makes sense for people looking at the camera.
+            if controlsHidden && !voiceOver {
                 VStack {
                     Spacer()
                     Button {
@@ -78,13 +68,13 @@ struct ScannerView: View {
                 .transition(.opacity)
             } else {
                 VStack(spacing: 10) {
-                    TopBar(model: model, showSettings: $showSettings) {
+                    TopBar(model: model, showSettings: $showSettings, onHide: voiceOver ? nil : {
                         withAnimation(.snappy(duration: 0.25)) { controlsHidden = true }
-                    }
+                    })
                     StatusBanner(model: model)
                     Spacer()
                     if model.settings.mode == .walk || model.settings.mode == .explore {
-                        ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
+                        LiveObstacleBar(model: model)
                             .padding(.horizontal, 28)
                     }
                     ControlPanel(model: model)
@@ -112,6 +102,34 @@ struct ScannerView: View {
     }
 }
 
+/// The parts that redraw with every camera update, kept apart so the controls around them don't.
+private struct LiveOverlay: View {
+    let model: ScannerModel
+
+    var body: some View {
+        if model.settings.showBoxes {
+            // Find and Point aren't limited by range: show the target / pointed thing wherever it is.
+            let focused = model.settings.mode == .find || model.settings.mode == .point
+            DetectionOverlay(
+                objects: model.displayedObjects,
+                range: focused ? 5 : model.settings.range,
+                unit: model.settings.unit,
+                showOutOfRange: focused || model.settings.showOutOfRange
+            )
+            .ignoresSafeArea()
+        }
+        CenterReticle(distance: model.snapshot.centerDistance, range: model.settings.range, unit: model.settings.unit)
+    }
+}
+
+private struct LiveObstacleBar: View {
+    let model: ScannerModel
+
+    var body: some View {
+        ObstacleBar(sectors: model.snapshot.sectors, range: model.settings.range)
+    }
+}
+
 private struct TopBar: View {
     let model: ScannerModel
     @Binding var showSettings: Bool
@@ -135,6 +153,7 @@ private struct TopBar: View {
                 .accessibilityLabel("Settings")
         }
         .foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 
@@ -152,22 +171,31 @@ private struct ModeMenu: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: model.settings.mode.icon)
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Theme.accent)
                 Text(model.settings.mode.title)
-                    .font(Theme.rounded(.subheadline, .bold))
+                    .font(Theme.rounded(.headline, .bold))
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .heavy))
                     .foregroundStyle(.secondary)
             }
             .fixedSize()
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .glassCard(cornerRadius: 22)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 50)
+            .glassCard(cornerRadius: 25)
             .foregroundStyle(.white)
         }
         .accessibilityLabel("Mode: \(model.settings.mode.title)")
-        .accessibilityHint("Choose between Walk, Explore, Find and Point")
+        .accessibilityHint("Double tap to choose, or swipe up or down to switch between Walk, Explore, Find and Point")
+        .accessibilityAdjustableAction { direction in
+            let modes = ScanMode.allCases
+            guard let i = modes.firstIndex(of: model.settings.mode) else { return }
+            switch direction {
+            case .increment: model.setMode(modes[(i + 1) % modes.count])
+            case .decrement: model.setMode(modes[(i + modes.count - 1) % modes.count])
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -178,9 +206,9 @@ private struct IconChip: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .glassCard(cornerRadius: 22)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 50, height: 50)
+                .glassCard(cornerRadius: 25)
         }
         .buttonStyle(PressableStyle())
     }
@@ -193,8 +221,8 @@ private struct AudioRouteChip: View {
         Image(systemName: route.isHeadphones ? "headphones" : "speaker.wave.2.fill")
             .font(.system(size: 15, weight: .bold))
             .foregroundStyle(route.isHeadphones ? Theme.far : Theme.near)
-            .frame(width: 44, height: 44)
-        .glassCard(cornerRadius: 22)
+            .frame(width: 50, height: 50)
+        .glassCard(cornerRadius: 25)
         .overlay {
             // The real system picker sits on top, nearly invisible, so a tap opens the output menu.
             RoutePickerButton(tint: .clear)
@@ -240,9 +268,6 @@ private struct StatusBanner: View {
         }
         if !model.hasLiDAR {
             return ("No LiDAR on this device. Distances are estimates.", "ruler")
-        }
-        if !model.route.isHeadphones && model.settings.soundEnabled {
-            return ("Connect headphones to hear which direction things are.", "headphones")
         }
         return nil
     }

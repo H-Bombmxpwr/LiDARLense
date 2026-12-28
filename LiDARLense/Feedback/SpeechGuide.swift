@@ -12,6 +12,8 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     /// Recently announced labels, so a flickering track doesn't get re-announced under a new ID.
     private var recentLabels: [String: TimeInterval] = [:]
     private var lastWarning: TimeInterval = 0
+    /// How close the obstacle was when last warned about; nil once it's no longer close.
+    private var warnedDistance: Float?
     private var lastAnnouncement: TimeInterval = 0
     private var lastDetour: TimeInterval = 0
     private var lastDrop: TimeInterval = 0
@@ -33,6 +35,7 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
     func reset() {
         announced.removeAll()
         recentLabels.removeAll()
+        warnedDistance = nil
         targetVisible = false
         targetReached = false
         targetLostAt = nil
@@ -47,15 +50,20 @@ final class SpeechGuide: NSObject, AVSpeechSynthesizerDelegate {
 
         // 1. Urgent: something is about to be walked into.
         let dangerDistance = max(0.5, min(0.8, range * 0.3))
-        if let obstacle, obstacle.distance < dangerDistance, now - lastWarning > 5 {
+        // Said once on approach, again if it gets clearly closer; standing next to a wall doesn't nag.
+        if (obstacle?.distance ?? .infinity) > dangerDistance + 0.3 { warnedDistance = nil }
+        let gotCloser = (obstacle?.distance ?? .infinity) < (warnedDistance ?? .infinity) - 0.25
+        if let obstacle, obstacle.distance < dangerDistance,
+           (gotCloser && now - lastWarning > 2.5) || now - lastWarning > 15 {
             lastWarning = now
+            warnedDistance = obstacle.distance
             let what = objects.first { abs(($0.distance ?? 99) - obstacle.distance) < 0.3 && abs($0.azimuth - obstacle.azimuth) < 0.25 }
             let name = what.map { $0.label.capitalized } ?? "Obstacle"
             speak("\(name) very close, \(Direction.word(obstacle.azimuth)). \(Units.spoken(obstacle.distance, unit)).", interrupt: true)
             return
         }
 
-        guard announceNew, !synthesizer.isSpeaking, now - lastAnnouncement > 2.5 else { return }
+        guard announceNew, !synthesizer.isSpeaking, now - lastAnnouncement > 3.5 else { return }
 
         // 2. New object in range, or a known one that just moved into the "close" band.
         func band(_ d: Float) -> Int { d < range * 0.35 ? 0 : 1 }

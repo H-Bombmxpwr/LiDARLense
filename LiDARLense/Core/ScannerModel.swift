@@ -25,18 +25,25 @@ final class ScannerModel {
     @ObservationIgnored private let haptics = ProximityHaptics()
     @ObservationIgnored private var hasAnnouncedReady = false
     @ObservationIgnored private var viewportSize = CGSize(width: 390, height: 844)
-    /// Consecutive updates an obstacle has been seen; it must persist before it makes noise.
-    @ObservationIgnored private var obstacleStreak = 0
+    // Things must persist briefly before they make noise, and may vanish briefly without going quiet.
+    @ObservationIgnored private var obstacleLatch = Latch<Obstacle>(confirm: 0.2, release: 0.3)
+    @ObservationIgnored private var dropLatch = Latch<Float>(confirm: 0.25, release: 0.4)
+    @ObservationIgnored private var openingLatch = Latch<Float>(confirm: 0.25, release: 0.3)
+    /// Walk: whether the obstacle tap is sounding, and which pitch step it's on (both with hysteresis).
+    @ObservationIgnored private var walkTapOn = false
+    @ObservationIgnored private var tapLevel = 0
+    /// The object the tone or beacon follows, so it doesn't hop between two equally near ones.
+    @ObservationIgnored private var focusID: Int?
+    @ObservationIgnored private var lastTrackingHint: TimeInterval = 0
     @ObservationIgnored private var resumeWhenActive = false
     @ObservationIgnored private var torchBeforePause = false
     @ObservationIgnored private let memory = ObjectMemory()
-    @ObservationIgnored private var dropStreak = 0
-    @ObservationIgnored private var openingStreak = 0
 
     init() {
         engine.onSnapshot = { [weak self] in self?.handle($0) }
         engine.onTrackingStatus = { [weak self] status in self?.handleTracking(status) }
         engine.onModelStatus = { [weak self] in self?.modelStatus = $0 }
+        engine.onWorldReset = { [weak self] in self?.memory.reset() }
     }
 
     // MARK: - Derived state for the UI
@@ -61,7 +68,16 @@ final class ScannerModel {
 
     /// Find mode: the nearest visible object matching the target, at any distance.
     var findTarget: TrackedObject? {
-        snapshot.objects.first { $0.label == settings.findTarget && $0.distance != nil }
+        steadyNearest(snapshot.objects.filter { $0.label == settings.findTarget })
+    }
+
+    /// The nearest measured object, preferring the one already in focus unless another is clearly nearer.
+    private func steadyNearest(_ objects: [TrackedObject]) -> TrackedObject? {
+        guard let nearest = objects.first(where: { $0.distance != nil }), let d = nearest.distance else { return nil }
+        if let current = objects.first(where: { $0.id == focusID }), let c = current.distance, c < d + 0.3 {
+            return current
+        }
+        return nearest
     }
 
     private var detectionScope: DetectionScope {
@@ -96,12 +112,26 @@ final class ScannerModel {
         return line + "."
     }
 
+    /// Whether measurements are arriving. When they aren't, nothing may be reported as clear.
+    private var isSensing: Bool {
+        switch tracking {
+        case .starting, .unavailable: return false
+        case .normal, .limited: return snapshot.timestamp > 0
+        }
+    }
+
     /// What the big readout at the bottom shows, depending on the mode.
     var readout: Readout {
         let unit = settings.unit
+        guard isSensing else {
+            return Readout(title: "Not sensing", detail: "Don't rely on it yet", distance: nil, azimuth: nil, icon: "exclamationmark", isWarning: true)
+        }
         switch settings.mode {
         case .walk, .explore:
             guard let s = nearestSummary else {
+                guard tracking == .normal else {
+                    return Readout(title: "Nothing detected", detail: "Tracking is limited", distance: nil, azimuth: nil, icon: "exclamationmark", isWarning: true)
+                }
                 return Readout(title: "Path clear", detail: "Nothing within \(Units.rangeLabel(settings.range, unit))", distance: nil, azimuth: nil, icon: "checkmark")
             }
             return Readout(title: s.title, detail: "\(Units.display(s.distance, unit)) · \(Direction.word(s.azimuth))", distance: s.distance, azimuth: s.azimuth, icon: "arrow.up")
@@ -128,7 +158,7 @@ final class ScannerModel {
         guard !isRunning else { return }
         isRunning = true
         hasAnnouncedReady = false
-        obstacleStreak = 0
+        resetFeedbackState()
         UIApplication.shared.isIdleTimerDisabled = true
         engine.start()
         soundscape.start()
@@ -194,10 +224,17 @@ final class ScannerModel {
         modeChanged()
     }
 
+    private func resetFeedbackState() {
+        obstacleLatch.reset()
+        dropLatch.reset()
+        openingLatch.reset()
+        walkTapOn = false
+        focusID = nil
+    }
+
     private func modeChanged() {
         speech.reset()
-        obstacleStreak = 0
-        openingStreak = 0
+        resetFeedbackState()
         pushConfig()
         soundscape.update(cues: [], volume: settings.volume, ducked: false, directionBoost: settings.directionBoost, headphones: route.isHeadphones)
         guard isRunning, settings.speechEnabled, !settings.muted else { return }
@@ -254,6 +291,14 @@ final class ScannerModel {
         guard isRunning else { return }
         speech.unit = settings.unit
         speech.rate = settings.speechRate
+        guard isSensing else {
+            if case .unavailable(let problem) = tracking {
+                speech.speak(problem, interrupt: true)
+            } else {
+                speech.speak("Not sensing yet.", interrupt: true)
+            }
+            return
+        }
         switch settings.mode {
         case .walk, .explore:
             speech.describe(objects: snapshot.objects, centerDistance: snapshot.centerDistance,
@@ -292,6 +337,21 @@ final class ScannerModel {
 
     private func handleTracking(_ status: TrackingStatus) {
         tracking = status
+        switch status {
+        case .unavailable(let problem):
+            // Without the camera nothing works, so say it even when muted.
+            if isRunning { speech.speak(problem, interrupt: true) }
+        case .limited(let hint):
+            // Only worth saying if it lasts: "Moving too fast", "Too dark"…
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.isRunning, self.tracking == status,
+                      self.settings.speechEnabled, !self.settings.muted,
+                      CACurrentMediaTime() - self.lastTrackingHint > 12 else { return }
+                self.lastTrackingHint = CACurrentMediaTime()
+                self.speech.speak(hint, interrupt: false)
+            }
+        default: break
+        }
         if status == .normal, isRunning, !hasAnnouncedReady, settings.speechEnabled, !settings.muted {
             hasAnnouncedReady = true
             speech.unit = settings.unit
@@ -302,16 +362,18 @@ final class ScannerModel {
 
     private func handle(_ snapshot: PerceptionSnapshot) {
         guard isRunning else { return }
+        let range = settings.range
+        let time = snapshot.timestamp
+
+        // Steady the raw measurements first, so the screen, sounds and speech all agree.
+        var snapshot = snapshot
+        let rawObstacle = snapshot.nearestObstacle.flatMap { $0.distance <= range ? $0 : nil }
+        let obstacle = obstacleLatch.update(rawObstacle, at: time) { $0.blended(toward: $1) }
+        snapshot.nearestObstacle = obstacle
+        snapshot.drop = dropLatch.update(snapshot.drop, at: time)
         self.snapshot = snapshot
         pushConfig()
-
-        let range = settings.range
-        let rawObstacle = snapshot.nearestObstacle.flatMap { $0.distance <= range ? $0 : nil }
-        // Debounce: ignore obstacles that flicker in for a single update (LiDAR noise, the floor).
-        obstacleStreak = rawObstacle == nil ? 0 : obstacleStreak + 1
-        let obstacle = obstacleStreak >= 3 ? rawObstacle : nil
-        memory.record(snapshot.objects, at: snapshot.timestamp)
-        dropStreak = snapshot.drop == nil ? 0 : dropStreak + 1
+        memory.record(snapshot.objects, at: time)
 
         speech.unit = settings.unit
         speech.rate = settings.speechRate
@@ -346,18 +408,23 @@ final class ScannerModel {
             speech.update(objects: movers, obstacle: obstacle, range: range, announceNew: settings.announceNewObjects)
             if !settings.gapChime { speech.suggestDetour(sectors: snapshot.sectors, range: range) }
         }
-        let opening = obstacle == nil ? nil : snapshot.opening(range: range)
-        openingStreak = opening == nil ? 0 : openingStreak + 1
-        guard sound, let obstacle else { return [] }
+        let opening = openingLatch.update(obstacle == nil ? nil : snapshot.opening(range: range), at: snapshot.timestamp) {
+            $0 + ($1 - $0) * 0.4
+        }
+        guard sound, let obstacle else {
+            walkTapOn = false
+            return []
+        }
         // Ignore the far half of the range: only speak up once something is worth reacting to.
         let p = proximity(obstacle.distance, range)
-        guard p > 0.4 else { return [] }
+        walkTapOn = p > (walkTapOn ? 0.33 : 0.4)
+        guard walkTapOn else { return [] }
         var cues = [obstacleCue(obstacle, p)]
         // Blocked ahead: chime from the way through, until you're facing it.
-        if settings.gapChime, openingStreak >= 3, let az = opening, abs(az) > 0.1 {
+        if settings.gapChime, let az = opening, abs(az) > 0.1 {
             cues.append(SoundCue(key: "gap", earcon: .gap,
                                  direction: SIMD3(sin(az), 0, -cos(az)),
-                                 proximity: 0.7, interval: 1.0))
+                                 proximity: 0.7, interval: 1.4))
         }
         return cues
     }
@@ -372,7 +439,8 @@ final class ScannerModel {
         guard sound else { return [] }
         var cues: [SoundCue] = []
         // Only the single nearest recognized object gets a tone, to keep things calm.
-        let nearestObject = inRange.first { $0.distance != nil }
+        let nearestObject = steadyNearest(inRange)
+        focusID = nearestObject?.id
         // Skip the sonar tick when it would just duplicate the nearest object's tone.
         let duplicatesObject = obstacle.map { o in
             nearestObject.map { abs(($0.distance ?? 99) - o.distance) < 0.35 && abs($0.azimuth - o.azimuth) < 0.3 } ?? false
@@ -384,7 +452,7 @@ final class ScannerModel {
         if settings.soundMode.includesObjects, let object = nearestObject, let d = object.distance {
             let p = proximity(d, range)
             cues.append(SoundCue(
-                key: "object-\(object.id)",
+                key: "object",
                 earcon: .object(object.category),
                 direction: object.direction,
                 proximity: p,
@@ -397,6 +465,7 @@ final class ScannerModel {
     /// Find: one homing beacon for the chosen kind of object, at any distance. Nothing else.
     private func handleFind(speak: Bool, sound: Bool) -> [SoundCue] {
         let target = findTarget
+        focusID = target?.id
         if speak {
             let label = settings.findTarget
             speech.updateFind(target: target, label: label) { [weak self] in self?.memoryHint(for: label) }
@@ -405,7 +474,7 @@ final class ScannerModel {
         // Scale over the full LiDAR reach regardless of the range setting: you want to hear it from across the room.
         let p = max(0, min(1, 1 - d / 5))
         return [SoundCue(
-            key: "find-\(target.id)",
+            key: "find",
             earcon: .object(target.category),
             direction: target.direction,
             proximity: max(0.5, p),
@@ -419,7 +488,7 @@ final class ScannerModel {
         let p = proximity(d, settings.range)
         return [SoundCue(
             key: "point",
-            earcon: .obstacle(level: min(3, Int(p * 4))),
+            earcon: .obstacle(level: steadyLevel(p)),
             direction: SIMD3(0, 0, -1),
             proximity: 0.4 + 0.6 * p,
             interval: 0.8 - 0.65 * Double(p)
@@ -429,7 +498,7 @@ final class ScannerModel {
     /// Walk & Explore: a falling alarm plus "Drop ahead" when the floor falls away in your path.
     private func dropCue(speak: Bool, sound: Bool) -> SoundCue? {
         guard settings.dropWarnings, settings.mode == .walk || settings.mode == .explore,
-              dropStreak >= 3, let d = snapshot.drop, d <= 2.5 else { return nil }
+              let d = snapshot.drop, d <= 2.5 else { return nil }
         if speak { speech.warnDrop(distance: d) }
         guard sound else { return nil }
         let p = max(0, min(1, 1 - d / 2.5))
@@ -440,11 +509,18 @@ final class ScannerModel {
     private func obstacleCue(_ obstacle: Obstacle, _ p: Float) -> SoundCue {
         SoundCue(
             key: "obstacle",
-            earcon: .obstacle(level: min(3, Int(p * 4))),
+            earcon: .obstacle(level: steadyLevel(p)),
             direction: obstacle.direction,
             proximity: p,
-            interval: 1.2 - 1.0 * Double(pow(p, 1.3)) // 1.2 s far … 0.2 s touching
+            interval: ProximityHaptics.interval(p)
         )
+    }
+
+    /// Pitch step 0…3, with a little stickiness so it doesn't warble at the boundaries.
+    private func steadyLevel(_ p: Float) -> Int {
+        let x = p * 4
+        if x > Float(tapLevel) + 1.15 || x < Float(tapLevel) - 0.15 { tapLevel = max(0, min(3, Int(x))) }
+        return tapLevel
     }
 
     private func proximity(_ distance: Float, _ range: Float) -> Float {
@@ -459,4 +535,6 @@ struct Readout {
     var distance: Float?
     var azimuth: Float?
     var icon: String
+    /// Shown in amber instead of the all-clear green.
+    var isWarning = false
 }
